@@ -163,8 +163,15 @@ class ArenaClient {
     return this.post("/blocks", { value: content, title, channel_ids: [channelId] });
   }
 
-  async updateBlock(blockId, content, title = "") {
-    return this.put(`/blocks/${blockId}`, { content, title });
+  async updateBlock(blockId, fields = {}) {
+    // Are.na honors `content` only for Text blocks. For Image/Attachment/Link
+    // blocks the editable annotation is `description`. Send only the keys the
+    // caller provided so we never blank out the wrong field.
+    const payload = {};
+    if (fields.title !== undefined) payload.title = fields.title;
+    if (fields.content !== undefined) payload.content = fields.content;
+    if (fields.description !== undefined) payload.description = fields.description;
+    return this.put(`/blocks/${blockId}`, payload);
   }
 
   async createChannel(title, visibility = "public") {

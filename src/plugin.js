@@ -181,7 +181,7 @@ class ArenaManagerPlugin extends Plugin {
     return folder ? { folder, count, counts } : null;
   }
 
-  resolveChannelFolder(channelSlug, channelTitle = "", channelFolders = null) {
+  resolveChannelFolder(channelSlug, channelTitle = "", channelFolders = null, options = {}) {
     const slug = String(channelSlug || "").trim();
     if (!slug) return normalizePath(this.settings.folder);
 
@@ -194,8 +194,29 @@ class ArenaManagerPlugin extends Plugin {
       resolved = preferred.folder;
     }
 
-    this.recordChannelFolder(slug, resolved);
+    if (options.record !== false) {
+      this.recordChannelFolder(slug, resolved);
+    }
     return resolved;
+  }
+
+  promptForFolder(suggestedPath, channelTitle = "") {
+    return new Promise((resolve) => {
+      new InputModal(
+        this.app,
+        this.t("prompts.chooseFolderTitle", { title: channelTitle || suggestedPath }),
+        this.t("prompts.chooseFolderPlaceholder"),
+        (value) => resolve(normalizePath(value)),
+        {
+          submitText: this.t("common.accept"),
+          cancelText: this.t("common.cancel"),
+          defaultValue: suggestedPath,
+          description: this.t("prompts.chooseFolderDesc"),
+          showCancel: true,
+          onCancel: () => resolve(null),
+        }
+      ).open();
+    });
   }
 
   getChannelIdentifier(channel, fallback = "") {
@@ -638,6 +659,65 @@ class ArenaManagerPlugin extends Plugin {
     return this.prepareBodyForArena(body).content !== String(body || "");
   }
 
+  // Image/Attachment/Link blocks store their editable text in `description`,
+  // not `content`. Are.na silently ignores `content` for these classes.
+  isDescriptionBlockClass(frontmatter) {
+    const cls = String(frontmatter?.class || "").trim().toLowerCase();
+    return cls === "image" || cls === "attachment" || cls === "link";
+  }
+
+  // True for URLs that point at the imported asset itself: a local/relative
+  // path (no scheme) or an Are.na/CDN asset host. User-authored links to other
+  // sites return false so they survive as annotation text.
+  isAssetUrl(url) {
+    const u = String(url || "").trim();
+    if (!u) return false;
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) return true; // local/relative path
+    try {
+      const host = new URL(u).hostname.toLowerCase();
+      return host.endsWith("are.na") || host.endsWith("cloudfront.net") || host.endsWith("amazonaws.com");
+    } catch {
+      return false;
+    }
+  }
+
+  // The imported body of a media block embeds the asset (link/embed) alongside
+  // the user's annotation. Strip the asset reference wherever it sits so only
+  // the annotation is pushed to `description` — and so the auto-generated link
+  // is not re-interpreted by Are.na as a real link in the description.
+  extractBlockAnnotation(body) {
+    const isAssetReference = (line) => {
+      const t = line.trim();
+      if (!t) return false;
+      if (/^!?\[\[[^\]]*\]\]$/.test(t)) return true;        // [[path]] or ![[path]]
+      const img = t.match(/^!\[[^\]]*\]\(([^)]*)\)$/);       // ![alt](url) image
+      if (img) return true;
+      const link = t.match(/^\[[^\]]*\]\(([^)]*)\)$/);       // [text](url) link
+      if (link) return this.isAssetUrl(link[1]);
+      return false;
+    };
+    return String(body || "")
+      .split(/\r?\n/)
+      .filter((line) => !isAssetReference(line))
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  // Build the PUT payload for an existing block, routing text to `content` and
+  // media annotations to `description`.
+  buildBlockUpdateFields(frontmatter, body, title) {
+    if (this.isDescriptionBlockClass(frontmatter)) {
+      const description = this.extractBlockAnnotation(body);
+      const fields = { title };
+      // Only send a description when there is actual annotation text, so an
+      // un-annotated media note never blanks an existing remote description.
+      if (description) fields.description = description;
+      return fields;
+    }
+    return { title, content: body };
+  }
+
   async getFolderLinkedChannelSlug(folder, files = null) {
     const folderPath = normalizePath(folder?.path || "");
     if (!folderPath) return "";
@@ -984,13 +1064,23 @@ class ArenaManagerPlugin extends Plugin {
 
         if (canReuseRemoteBlock) {
           try {
-            block = await this.arena.updateBlock(frontmatter.blockid, publishBody, frontmatter.title || file.basename);
+            block = await this.arena.updateBlock(
+              frontmatter.blockid,
+              this.buildBlockUpdateFields(frontmatter, publishBody, frontmatter.title || file.basename)
+            );
           } catch (error) {
             if (!this.isArenaNotFoundError(error)) throw error;
           }
         }
 
         if (!block) {
+          // A media block (Image/Attachment/Link) cannot be recreated from text
+          // alone — the original file/URL is not re-uploaded. Skip instead of
+          // creating a junk Text block on Are.na.
+          if (this.isDescriptionBlockClass(frontmatter)) {
+            skipped++;
+            continue;
+          }
           block = await this.arena.pushBlock(channelRef, publishBody, file.basename);
         }
 
@@ -1243,13 +1333,17 @@ class ArenaManagerPlugin extends Plugin {
       }
     }
 
+    await this.promptChannelForFolder(folder, files, Boolean(linkedChannelIdentifier));
+  }
+
+  openCreateChannelForFolder(folder, files, forceRepublishAll = false) {
     new CreateChannelModal(this.app, async (title, visibility) => {
       const notice = new Notice(this.t("notices.creatingChannel", { title }), 0);
       try {
         const channel = await this.arena.createChannel(title, visibility);
         this.trackChannelMutation(channel);
         await this.syncFolderToChannel(folder, files, channel, {
-          forceRepublishAll: Boolean(linkedChannelIdentifier),
+          forceRepublishAll,
           notice,
         });
         notice.hide();
@@ -1259,6 +1353,52 @@ class ArenaManagerPlugin extends Plugin {
         new Notice(this.t("notices.genericError", { error: error.message }));
       }
     }, folder.name, { t: this.t }).open();
+  }
+
+  async promptChannelForFolder(folder, files, forceRepublishAll = false) {
+    const createNew = () => this.openCreateChannelForFolder(folder, files, forceRepublishAll);
+
+    // Without a username we cannot list the user's channels — fall back to create.
+    if (!this.settings.username) {
+      createNew();
+      return;
+    }
+
+    let channelState;
+    try {
+      channelState = await this.getSelectableChannels();
+    } catch (error) {
+      console.error("getUserChannels error:", error);
+      createNew();
+      return;
+    }
+
+    if (!channelState.channels.length) {
+      createNew();
+      return;
+    }
+
+    new ChannelSelectModal(this.app, channelState.channels, async (channel) => {
+      try {
+        await this.syncFolderToChannel(folder, files, channel);
+        await this.persistData();
+      } catch (error) {
+        new Notice(this.t("notices.genericError", { error: error.message }));
+      }
+    }, {
+      t: this.t,
+      title: this.t("modals.channelSelect.selectForFolderTitle"),
+      manualButtonText: this.t("modals.channelSelect.createNewButton"),
+      onManualInput: createNew,
+      hasMore: channelState.hasMore,
+      totalChannels: channelState.total,
+      onLoadMore: async () => this.loadMoreSelectableChannels(),
+      onRefresh: async () => {
+        this.invalidateUserChannelCaches();
+        await this.persistData();
+        return this.refreshSelectableChannels();
+      },
+    }).open();
   }
 
   async cmdPullFolderFromChannel(folder) {
@@ -1326,9 +1466,10 @@ class ArenaManagerPlugin extends Plugin {
     const blockId = frontmatter.blockid;
     const title = frontmatter.title || file.basename;
     const { content: publishBody } = this.prepareBodyForArena(body);
+    const isMediaBlock = this.isDescriptionBlockClass(frontmatter);
     if (blockId) {
       try {
-        const block = await this.arena.updateBlock(blockId, publishBody, title);
+        const block = await this.arena.updateBlock(blockId, this.buildBlockUpdateFields(frontmatter, publishBody, title));
         this.trackBlockMutation(block, frontmatter.channel || "");
         await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter);
         if (frontmatter.channel && file.parent?.path) {
@@ -1338,6 +1479,12 @@ class ArenaManagerPlugin extends Plugin {
         new Notice(this.t("notices.blockUpdated", { id: blockId }));
       } catch (error) {
         if (this.isArenaNotFoundError(error)) {
+          // The remote block is gone. Media blocks cannot be recreated from a
+          // note (the original file/URL is not re-uploaded), so stop here.
+          if (isMediaBlock) {
+            new Notice(this.t("notices.mediaBlockCannotPush"), 8000);
+            return;
+          }
           if (frontmatter.channel) {
             await this.publishNoteToArena(file, frontmatter, publishBody, title, frontmatter.channel, frontmatter.channel);
             return;
@@ -1347,6 +1494,8 @@ class ArenaManagerPlugin extends Plugin {
         }
         new Notice(this.t("notices.genericError", { error: error.message }));
       }
+    } else if (isMediaBlock) {
+      new Notice(this.t("notices.mediaBlockCannotPush"), 8000);
     } else {
       await this.promptPushNoteChannel(file, frontmatter, publishBody, title);
     }
@@ -1472,11 +1621,20 @@ class ArenaManagerPlugin extends Plugin {
       channelIdentifier = this.getChannelIdentifier(channel, channelIdentifier);
       const channelTitle = channel?.title || channelIdentifier;
       const { blockIndex, channelFolders } = await this.buildVaultIndexes();
-      const folder = this.resolveChannelFolder(channelIdentifier, channelTitle, channelFolders);
+      let folder = this.resolveChannelFolder(channelIdentifier, channelTitle, channelFolders, { record: false });
+      if (this.settings.askFolderOnDownload) {
+        const chosen = await this.promptForFolder(folder, channelTitle);
+        if (!chosen) {
+          new Notice(this.t("notices.downloadCancelled", { title: channelTitle }));
+          return;
+        }
+        folder = chosen;
+      }
       await this.ensureFolder(folder);
       let saved = 0;
       let skippedByFlag = 0;
       let skippedToProtectLocalOnly = 0;
+      let failed = 0;
       let page = 1;
 
       while (true) {
@@ -1485,16 +1643,27 @@ class ArenaManagerPlugin extends Plugin {
 
         for (const block of blocks) {
           if (block.type === "Channel") continue;
-          const result = await this.saveBlock(block, channelIdentifier, folder, blockIndex, transferState);
-          if (result.written) saved++;
-          else if (result.reason === "sync_skip") skippedByFlag++;
-          else if (result.reason === "local_publish_only") skippedToProtectLocalOnly++;
+          try {
+            const result = await this.saveBlock(block, channelIdentifier, folder, blockIndex, transferState);
+            if (result.written) saved++;
+            else if (result.reason === "sync_skip") skippedByFlag++;
+            else if (result.reason === "local_publish_only") skippedToProtectLocalOnly++;
+          } catch (error) {
+            // A single broken block must not abort the whole channel import.
+            failed++;
+            console.error(`Are.na Bridge: could not import block ${block?.id}:`, error);
+          }
         }
 
         if (!data.meta?.has_more_pages) break;
-        if (!await this.confirmNextPageLoad(`"${channelTitle}"`, page, saved + skippedByFlag + skippedToProtectLocalOnly, data.meta?.total_count)) break;
+        if (!await this.confirmNextPageLoad(`"${channelTitle}"`, page, saved + skippedByFlag + skippedToProtectLocalOnly + failed, data.meta?.total_count)) break;
         page++;
       }
+
+      // Record the channel→folder mapping only after the channel was fetched
+      // without throwing. Recording before the loop persisted a bad mapping on
+      // network/token failure (the finally block flushes cacheDirty).
+      this.recordChannelFolder(channelIdentifier, folder);
 
       const summary = skippedByFlag > 0
         ? this.t("notices.channelImportSummarySkipped", {
@@ -1507,6 +1676,9 @@ class ArenaManagerPlugin extends Plugin {
       new Notice(summary);
       if (skippedToProtectLocalOnly > 0) {
         new Notice(this.t("notices.channelImportProtectedLocalOnlyMarkdown", { count: skippedToProtectLocalOnly }), 8000);
+      }
+      if (failed > 0) {
+        new Notice(this.t("notices.channelImportFailedBlocks", { count: failed }), 8000);
       }
       this.showBlockedAssetsNotice(transferState);
     } catch (error) {
@@ -1558,7 +1730,17 @@ class ArenaManagerPlugin extends Plugin {
       : preferredPath;
     const body = await this.buildImportedBlockContent(block, targetFolder, filename, transferState);
     const noteContent = `${frontmatterYaml}\n\n${body}`;
-    const createdFile = await this.app.vault.create(filename, noteContent);
+    let createdFile;
+    try {
+      createdFile = await this.app.vault.create(filename, noteContent);
+    } catch (error) {
+      // A file may have appeared at this path between the existence check above
+      // and create() (race during concurrent syncs). Retry once with a
+      // guaranteed-unique path instead of aborting the whole import.
+      const fallbackPath = this.getUniqueNotePath(targetFolder, noteTitle);
+      if (fallbackPath === filename) throw error;
+      createdFile = await this.app.vault.create(fallbackPath, noteContent);
+    }
     if (channelSlug) this.recordChannelFolder(channelSlug, targetFolder);
     index.set(blockKey, createdFile);
     return { written: true, reason: "" };
@@ -1663,6 +1845,18 @@ class ArenaSettingsTab extends PluginSettingTab {
           .setValue(this.plugin.settings.folder)
           .onChange(async (value) => {
             this.plugin.settings.folder = value.trim() || DEFAULT_FOLDER;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName(this.plugin.t("settings.askFolderOnDownloadName"))
+      .setDesc(this.plugin.t("settings.askFolderOnDownloadDesc"))
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.askFolderOnDownload !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.askFolderOnDownload = value;
             await this.plugin.saveSettings();
           })
       );

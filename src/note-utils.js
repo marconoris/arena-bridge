@@ -96,7 +96,7 @@ function blockToContent(block, options = {}) {
   } else if (type === "Link") {
     const sourceUrl = options.sourceUrl || block.source?.url;
     if (sourceUrl) parts.push(`[${block.source.title || block.title || sourceUrl}](${sourceUrl})`);
-    const description = extractText(block.description);
+    const description = extractText(block.description, { preferMarkdown: true });
     if (description) parts.push("\n" + description);
   } else if (type === "Image") {
     const imageSrc = options.imageSrc || block.image?.src;
@@ -104,7 +104,7 @@ function blockToContent(block, options = {}) {
       if (options.useObsidianLinks) parts.push(`![[${imageSrc}]]`);
       else parts.push(`![${block.title || ""}](${imageSrc})`);
     }
-    const description = extractText(block.description);
+    const description = extractText(block.description, { preferMarkdown: true });
     if (description) parts.push("\n" + description);
   } else if (type === "Attachment") {
     const attachmentUrl = options.attachmentUrl || block.attachment?.url;
@@ -112,7 +112,7 @@ function blockToContent(block, options = {}) {
       if (options.useObsidianLinks) parts.push(`[[${attachmentUrl}]]`);
       else parts.push(`[${block.title || "Attachment"}](${attachmentUrl})`);
     }
-    const description = extractText(block.description);
+    const description = extractText(block.description, { preferMarkdown: true });
     if (description) parts.push("\n" + description);
   } else {
     const content = extractText(block.content);

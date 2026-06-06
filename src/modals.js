@@ -25,6 +25,8 @@ const MODAL_FALLBACKS = {
   "modals.channelSelect.loadedCount": "{{count}} loaded",
   "modals.channelSelect.loadedCountWithTotal": "{{count}}/{{total}} loaded",
   "modals.channelSelect.emptyWithMore": "{{message}} Load more channels to keep searching.",
+  "modals.channelSelect.searching": "Searching your channels…",
+  "modals.channelSelect.searchingProgress": "Searching your channels… {{count}}",
   "modals.createChannel.title": "Create Are.na channel",
   "modals.createChannel.nameLabel": "Channel name",
   "modals.createChannel.namePlaceholder": "My channel",
@@ -54,23 +56,45 @@ class InputModal extends Modal {
     this.placeholder = placeholder;
     this.onSubmit = onSubmit;
     this.submitText = options.submitText || fallbackT("common.accept");
+    this.cancelText = options.cancelText || fallbackT("common.cancel");
+    this.defaultValue = options.defaultValue || "";
+    this.description = options.description || "";
+    this.onCancel = typeof options.onCancel === "function" ? options.onCancel : null;
+    this.showCancel = Boolean(options.showCancel || this.onCancel);
+    this.submitted = false;
   }
 
   onOpen() {
     const { contentEl } = this;
     contentEl.addClass("arena-bridge-modal");
     contentEl.createEl("h2", { text: this.title });
+    if (this.description) {
+      contentEl.createEl("p", {
+        text: this.description,
+        cls: "arena-bridge-modal__message",
+      });
+    }
     const input = contentEl.createEl("input", {
       type: "text",
       placeholder: this.placeholder,
       cls: "arena-bridge-modal__input",
     });
+    if (this.defaultValue) {
+      input.value = this.defaultValue;
+    }
     input.focus();
+    input.select();
     const actionsEl = contentEl.createDiv({ cls: "arena-bridge-modal__actions" });
+    let cancelButton = null;
+    if (this.showCancel) {
+      cancelButton = actionsEl.createEl("button", { text: this.cancelText });
+      cancelButton.onclick = () => this.close();
+    }
     const button = actionsEl.createEl("button", { text: this.submitText, cls: "mod-cta" });
     button.onclick = () => {
       const value = input.value.trim();
       if (value) {
+        this.submitted = true;
         this.close();
         this.onSubmit(value);
       }
@@ -82,6 +106,9 @@ class InputModal extends Modal {
 
   onClose() {
     this.contentEl.empty();
+    if (!this.submitted && this.onCancel) {
+      this.onCancel();
+    }
   }
 }
 
@@ -168,6 +195,8 @@ class ChannelSelectModal extends Modal {
     let visibleCount = this.pageSize;
     let messageEl = null;
     let summaryEl = null;
+    let observeSentinel = () => {};
+    let maybeAutoLoadForSearch = () => {};
 
     const setMessage = (message = "") => {
       if (!messageEl) {
@@ -223,14 +252,14 @@ class ChannelSelectModal extends Modal {
       };
     }
     const list = contentEl.createDiv({ cls: "arena-bridge-channel-select__list" });
-    const loadMoreWrap = contentEl.createDiv({ cls: "arena-bridge-modal__actions" });
-    const loadMoreButton = loadMoreWrap.createEl("button");
-    loadMoreButton.setText(this.t("modals.channelSelect.loadMoreRemote", { count: this.pageSize }));
 
     const renderList = (filter = "") => {
       list.empty();
+      const isFiltering = filter.trim().length > 0;
       const filtered = getFilteredChannels(filter);
-      const visible = filtered.slice(0, visibleCount);
+      // When searching, show every match at once. When browsing, page locally
+      // and let scroll reveal more.
+      const visible = isFiltering ? filtered : filtered.slice(0, visibleCount);
       const loadedLabel = Number.isFinite(this.totalChannels)
         ? this.t("modals.channelSelect.loadedCountWithTotal", { count: this.channels.length, total: this.totalChannels })
         : this.t("modals.channelSelect.loadedCount", { count: this.channels.length });
@@ -241,8 +270,10 @@ class ChannelSelectModal extends Modal {
       }));
 
       if (visible.length === 0) {
-        const emptyText = this.hasMore
-          ? this.t("modals.channelSelect.emptyWithMore", { message: this.emptyMessage })
+        // While more channels can still be fetched the search is not done yet.
+        const stillFetching = this.hasMore && Boolean(this.onLoadMore);
+        const emptyText = stillFetching
+          ? this.t("modals.channelSelect.searching")
           : this.emptyMessage;
         list.createEl("p", { text: emptyText });
       }
@@ -264,30 +295,24 @@ class ChannelSelectModal extends Modal {
         };
       }
 
-      const hasMoreVisible = filtered.length > visibleCount;
-      const canLoadRemote = this.hasMore && Boolean(this.onLoadMore);
-      loadMoreWrap.style.display = hasMoreVisible || canLoadRemote ? "flex" : "none";
-      if (hasMoreVisible) {
-        loadMoreButton.setText(this.t("modals.channelSelect.loadMoreVisible", {
-          count: Math.min(this.pageSize, filtered.length - visibleCount),
-        }));
-        return;
-      }
-      loadMoreButton.setText(this.t("modals.channelSelect.loadMoreRemote", { count: this.pageSize }));
+      observeSentinel();
     };
 
-    loadMoreButton.onclick = async () => {
+    let isLoading = false;
+    const loadNextRemoteBatch = async () => {
+      if (isLoading || !this.onLoadMore || !this.hasMore) return;
+      // The request layer enforces pacing and 429 back-off, so auto-loading
+      // never bypasses rate limits.
+      isLoading = true;
       const filter = searchInput.value;
-      const filtered = getFilteredChannels(filter);
-      if (filtered.length > visibleCount) {
-        visibleCount += this.pageSize;
-        renderList(filter);
-        return;
-      }
-      if (!this.onLoadMore || !this.hasMore) return;
-
-      loadMoreButton.disabled = true;
-      setMessage(this.t("modals.channelSelect.loadingMore"));
+      const progressLabel = Number.isFinite(this.totalChannels)
+        ? `${this.channels.length}/${this.totalChannels}`
+        : `${this.channels.length}`;
+      setMessage(
+        filter.trim()
+          ? this.t("modals.channelSelect.searchingProgress", { count: progressLabel })
+          : this.t("modals.channelSelect.loadingMore")
+      );
       try {
         applyChannelState(await this.onLoadMore());
         visibleCount += this.pageSize;
@@ -296,19 +321,84 @@ class ChannelSelectModal extends Modal {
       } catch (error) {
         setMessage(this.t("modals.channelSelect.loadMoreFailed", { error: error.message }));
       } finally {
-        loadMoreButton.disabled = false;
+        isLoading = false;
+      }
+      // Continue the search chain: if the query still has no match and more
+      // channels remain, fetch the next batch (no debounce — already searching).
+      maybeAutoLoadForSearch();
+    };
+
+    const triggerLoadMore = async () => {
+      if (isLoading) return;
+      const filter = searchInput.value;
+      const isFiltering = filter.trim().length > 0;
+      const filtered = getFilteredChannels(filter);
+      // When browsing (no filter), reveal more already-loaded rows first.
+      if (!isFiltering && filtered.length > visibleCount) {
+        visibleCount += this.pageSize;
+        renderList(filter);
+        return;
+      }
+      await loadNextRemoteBatch();
+    };
+
+    // While searching, pull remote batches only until the query finds a match,
+    // then stop. We fully paginate only when nothing matches yet (the sole way
+    // to prove a channel is not there). This keeps requests minimal and honors
+    // Are.na's "incremental, not bulk" guidance — pacing/back-off still apply.
+    maybeAutoLoadForSearch = () => {
+      if (isLoading) return;
+      const filter = searchInput.value.trim();
+      if (filter.length < 2) return;
+      if (!this.hasMore || !this.onLoadMore) return;
+      if (getFilteredChannels(filter).length > 0) return; // a match is loaded → stop
+      loadNextRemoteBatch();
+    };
+
+    // When browsing without a filter, auto-load on scroll: a sentinel at the
+    // bottom of the (scrollable) list triggers the next batch as it enters view.
+    this.observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        // Only auto-load when the list actually overflows — i.e. the sentinel
+        // came into view because the user scrolled, not because the list is
+        // short. Prevents eager loading on a non-scrolling list.
+        if (list.scrollHeight <= list.clientHeight) return;
+        triggerLoadMore();
+      },
+      { root: list, rootMargin: "120px", threshold: 0 }
+    );
+    observeSentinel = () => {
+      this.observer.disconnect();
+      const isFiltering = searchInput.value.trim().length > 0;
+      const hasMoreVisible = !isFiltering && getFilteredChannels(searchInput.value).length > visibleCount;
+      const canLoadRemote = this.hasMore && Boolean(this.onLoadMore);
+      if (hasMoreVisible || canLoadRemote) {
+        const sentinel = list.createDiv({ cls: "arena-bridge-channel-select__sentinel" });
+        this.observer.observe(sentinel);
       }
     };
 
     renderList();
     searchInput.addEventListener("input", () => {
       visibleCount = this.pageSize;
-      renderList(searchInput.value);
+      renderList(searchInput.value); // instant local filter
+      // Debounce the remote search so we don't fire a request per keystroke.
+      if (this.searchLoadTimer) clearTimeout(this.searchLoadTimer);
+      this.searchLoadTimer = setTimeout(() => maybeAutoLoadForSearch(), 350);
     });
     searchInput.focus();
   }
 
   onClose() {
+    if (this.observer) {
+      this.observer.disconnect();
+      this.observer = null;
+    }
+    if (this.searchLoadTimer) {
+      clearTimeout(this.searchLoadTimer);
+      this.searchLoadTimer = null;
+    }
     this.contentEl.empty();
   }
 }

@@ -75,6 +75,7 @@ var require_constants = __commonJS({
       username: "",
       folder: DEFAULT_FOLDER,
       channelFolders: {},
+      askFolderOnDownload: true,
       downloadAttachments: false,
       attachmentsFolderName: "_assets",
       publishCodeBlockFilter: "",
@@ -245,8 +246,12 @@ var require_arena_client = __commonJS({
       async pushBlock(channelId, content, title = "") {
         return this.post("/blocks", { value: content, title, channel_ids: [channelId] });
       }
-      async updateBlock(blockId, content, title = "") {
-        return this.put(`/blocks/${blockId}`, { content, title });
+      async updateBlock(blockId, fields = {}) {
+        const payload = {};
+        if (fields.title !== void 0) payload.title = fields.title;
+        if (fields.content !== void 0) payload.content = fields.content;
+        if (fields.description !== void 0) payload.description = fields.description;
+        return this.put(`/blocks/${blockId}`, payload);
       }
       async createChannel(title, visibility = "public") {
         return this.post("/channels", { title, visibility });
@@ -287,6 +292,8 @@ var require_modals = __commonJS({
       "modals.channelSelect.loadedCount": "{{count}} loaded",
       "modals.channelSelect.loadedCountWithTotal": "{{count}}/{{total}} loaded",
       "modals.channelSelect.emptyWithMore": "{{message}} Load more channels to keep searching.",
+      "modals.channelSelect.searching": "Searching your channels\u2026",
+      "modals.channelSelect.searchingProgress": "Searching your channels\u2026 {{count}}",
       "modals.createChannel.title": "Create Are.na channel",
       "modals.createChannel.nameLabel": "Channel name",
       "modals.createChannel.namePlaceholder": "My channel",
@@ -313,22 +320,44 @@ var require_modals = __commonJS({
         this.placeholder = placeholder;
         this.onSubmit = onSubmit;
         this.submitText = options.submitText || fallbackT("common.accept");
+        this.cancelText = options.cancelText || fallbackT("common.cancel");
+        this.defaultValue = options.defaultValue || "";
+        this.description = options.description || "";
+        this.onCancel = typeof options.onCancel === "function" ? options.onCancel : null;
+        this.showCancel = Boolean(options.showCancel || this.onCancel);
+        this.submitted = false;
       }
       onOpen() {
         const { contentEl } = this;
         contentEl.addClass("arena-bridge-modal");
         contentEl.createEl("h2", { text: this.title });
+        if (this.description) {
+          contentEl.createEl("p", {
+            text: this.description,
+            cls: "arena-bridge-modal__message"
+          });
+        }
         const input = contentEl.createEl("input", {
           type: "text",
           placeholder: this.placeholder,
           cls: "arena-bridge-modal__input"
         });
+        if (this.defaultValue) {
+          input.value = this.defaultValue;
+        }
         input.focus();
+        input.select();
         const actionsEl = contentEl.createDiv({ cls: "arena-bridge-modal__actions" });
+        let cancelButton = null;
+        if (this.showCancel) {
+          cancelButton = actionsEl.createEl("button", { text: this.cancelText });
+          cancelButton.onclick = () => this.close();
+        }
         const button = actionsEl.createEl("button", { text: this.submitText, cls: "mod-cta" });
         button.onclick = () => {
           const value = input.value.trim();
           if (value) {
+            this.submitted = true;
             this.close();
             this.onSubmit(value);
           }
@@ -339,6 +368,9 @@ var require_modals = __commonJS({
       }
       onClose() {
         this.contentEl.empty();
+        if (!this.submitted && this.onCancel) {
+          this.onCancel();
+        }
       }
     };
     var ConfirmModal = class extends Modal {
@@ -416,6 +448,10 @@ var require_modals = __commonJS({
         let visibleCount = this.pageSize;
         let messageEl = null;
         let summaryEl = null;
+        let observeSentinel = () => {
+        };
+        let maybeAutoLoadForSearch = () => {
+        };
         const setMessage = (message = "") => {
           if (!messageEl) {
             messageEl = contentEl.createDiv({ cls: "arena-bridge-channel-select__message" });
@@ -464,13 +500,11 @@ var require_modals = __commonJS({
           };
         }
         const list = contentEl.createDiv({ cls: "arena-bridge-channel-select__list" });
-        const loadMoreWrap = contentEl.createDiv({ cls: "arena-bridge-modal__actions" });
-        const loadMoreButton = loadMoreWrap.createEl("button");
-        loadMoreButton.setText(this.t("modals.channelSelect.loadMoreRemote", { count: this.pageSize }));
         const renderList = (filter = "") => {
           list.empty();
+          const isFiltering = filter.trim().length > 0;
           const filtered = getFilteredChannels(filter);
-          const visible = filtered.slice(0, visibleCount);
+          const visible = isFiltering ? filtered : filtered.slice(0, visibleCount);
           const loadedLabel = Number.isFinite(this.totalChannels) ? this.t("modals.channelSelect.loadedCountWithTotal", { count: this.channels.length, total: this.totalChannels }) : this.t("modals.channelSelect.loadedCount", { count: this.channels.length });
           setSummary(this.t("modals.channelSelect.loadedSummary", {
             visible: visible.length,
@@ -478,7 +512,8 @@ var require_modals = __commonJS({
             loaded: loadedLabel
           }));
           if (visible.length === 0) {
-            const emptyText = this.hasMore ? this.t("modals.channelSelect.emptyWithMore", { message: this.emptyMessage }) : this.emptyMessage;
+            const stillFetching = this.hasMore && Boolean(this.onLoadMore);
+            const emptyText = stillFetching ? this.t("modals.channelSelect.searching") : this.emptyMessage;
             list.createEl("p", { text: emptyText });
           }
           for (const channel of visible) {
@@ -495,28 +530,17 @@ var require_modals = __commonJS({
               this.onSelect(channel);
             };
           }
-          const hasMoreVisible = filtered.length > visibleCount;
-          const canLoadRemote = this.hasMore && Boolean(this.onLoadMore);
-          loadMoreWrap.style.display = hasMoreVisible || canLoadRemote ? "flex" : "none";
-          if (hasMoreVisible) {
-            loadMoreButton.setText(this.t("modals.channelSelect.loadMoreVisible", {
-              count: Math.min(this.pageSize, filtered.length - visibleCount)
-            }));
-            return;
-          }
-          loadMoreButton.setText(this.t("modals.channelSelect.loadMoreRemote", { count: this.pageSize }));
+          observeSentinel();
         };
-        loadMoreButton.onclick = async () => {
+        let isLoading = false;
+        const loadNextRemoteBatch = async () => {
+          if (isLoading || !this.onLoadMore || !this.hasMore) return;
+          isLoading = true;
           const filter = searchInput.value;
-          const filtered = getFilteredChannels(filter);
-          if (filtered.length > visibleCount) {
-            visibleCount += this.pageSize;
-            renderList(filter);
-            return;
-          }
-          if (!this.onLoadMore || !this.hasMore) return;
-          loadMoreButton.disabled = true;
-          setMessage(this.t("modals.channelSelect.loadingMore"));
+          const progressLabel = Number.isFinite(this.totalChannels) ? `${this.channels.length}/${this.totalChannels}` : `${this.channels.length}`;
+          setMessage(
+            filter.trim() ? this.t("modals.channelSelect.searchingProgress", { count: progressLabel }) : this.t("modals.channelSelect.loadingMore")
+          );
           try {
             applyChannelState(await this.onLoadMore());
             visibleCount += this.pageSize;
@@ -525,17 +549,66 @@ var require_modals = __commonJS({
           } catch (error) {
             setMessage(this.t("modals.channelSelect.loadMoreFailed", { error: error.message }));
           } finally {
-            loadMoreButton.disabled = false;
+            isLoading = false;
+          }
+          maybeAutoLoadForSearch();
+        };
+        const triggerLoadMore = async () => {
+          if (isLoading) return;
+          const filter = searchInput.value;
+          const isFiltering = filter.trim().length > 0;
+          const filtered = getFilteredChannels(filter);
+          if (!isFiltering && filtered.length > visibleCount) {
+            visibleCount += this.pageSize;
+            renderList(filter);
+            return;
+          }
+          await loadNextRemoteBatch();
+        };
+        maybeAutoLoadForSearch = () => {
+          if (isLoading) return;
+          const filter = searchInput.value.trim();
+          if (filter.length < 2) return;
+          if (!this.hasMore || !this.onLoadMore) return;
+          if (getFilteredChannels(filter).length > 0) return;
+          loadNextRemoteBatch();
+        };
+        this.observer = new IntersectionObserver(
+          (entries) => {
+            if (!entries.some((entry) => entry.isIntersecting)) return;
+            if (list.scrollHeight <= list.clientHeight) return;
+            triggerLoadMore();
+          },
+          { root: list, rootMargin: "120px", threshold: 0 }
+        );
+        observeSentinel = () => {
+          this.observer.disconnect();
+          const isFiltering = searchInput.value.trim().length > 0;
+          const hasMoreVisible = !isFiltering && getFilteredChannels(searchInput.value).length > visibleCount;
+          const canLoadRemote = this.hasMore && Boolean(this.onLoadMore);
+          if (hasMoreVisible || canLoadRemote) {
+            const sentinel = list.createDiv({ cls: "arena-bridge-channel-select__sentinel" });
+            this.observer.observe(sentinel);
           }
         };
         renderList();
         searchInput.addEventListener("input", () => {
           visibleCount = this.pageSize;
           renderList(searchInput.value);
+          if (this.searchLoadTimer) clearTimeout(this.searchLoadTimer);
+          this.searchLoadTimer = setTimeout(() => maybeAutoLoadForSearch(), 350);
         });
         searchInput.focus();
       }
       onClose() {
+        if (this.observer) {
+          this.observer.disconnect();
+          this.observer = null;
+        }
+        if (this.searchLoadTimer) {
+          clearTimeout(this.searchLoadTimer);
+          this.searchLoadTimer = null;
+        }
         this.contentEl.empty();
       }
     };
@@ -640,7 +713,11 @@ var require_i18n = __commonJS({
             loadedSummary: "Showing {{visible}}/{{filtered}} \xB7 {{loaded}}",
             loadedCount: "{{count}} loaded",
             loadedCountWithTotal: "{{count}}/{{total}} loaded",
-            emptyWithMore: "{{message}} Load more channels to keep searching."
+            emptyWithMore: "{{message}} Load more channels to keep searching.",
+            searching: "Searching your channels\u2026",
+            searchingProgress: "Searching your channels\u2026 {{count}}",
+            selectForFolderTitle: "Link folder to an existing Are.na channel",
+            createNewButton: "Create new channel"
           },
           createChannel: {
             title: "Create Are.na channel",
@@ -676,10 +753,14 @@ var require_i18n = __commonJS({
           getBlockByIdTitle: "Get block by ID or URL",
           getBlockByIdPlaceholder: "numeric ID or Are.na URL",
           selectDestinationChannel: "Select the destination channel",
-          manualSlugInput: "Enter slug manually"
+          manualSlugInput: "Enter slug manually",
+          chooseFolderTitle: 'Destination folder for "{{title}}"',
+          chooseFolderPlaceholder: "vault folder path",
+          chooseFolderDesc: "Confirm or change where this channel's notes will be saved."
         },
         notices: {
           pluginLoaded: "Are.na Bridge v1.0.1-beta.3 loaded.",
+          downloadCancelled: 'Download cancelled for "{{title}}".',
           pluginUnloaded: "Are.na Bridge unloaded.",
           loadingYourChannels: "Loading your channels\u2026",
           loadingChannelsPage: "Loading channels\u2026 page {{page}} \xB7 {{total}} found",
@@ -713,6 +794,7 @@ var require_i18n = __commonJS({
           pullSkippedToProtectLocalOnlyMarkdown: "Pull skipped to protect local-only Markdown that is excluded from publishing.",
           noteUpdatedFromBlock: "Note updated from block {{id}}",
           blockUpdated: "Block {{id}} updated on Are.na",
+          mediaBlockCannotPush: "This is an Image/Attachment/Link block. Only its title and description can be pushed \u2014 the file itself cannot be created or replaced from a note.",
           warningLoadingChannelList: "Could not load the channel list: {{error}}",
           notePublished: "Published to /{{channel}} as block {{id}}",
           couldNotExtractBlockId: "Could not extract the ID.",
@@ -723,6 +805,7 @@ var require_i18n = __commonJS({
           channelImportSummarySkipped: '"{{title}}": {{saved}} blocks imported \xB7 {{skipped}} skipped because of {{flag}}',
           channelImportProtectedLocalOnlyMarkdown: "{{count}} note(s) were not overwritten to protect local-only Markdown excluded from publishing.",
           blockImportSkippedToProtectLocalOnlyMarkdown: "The note was not overwritten to protect local-only Markdown excluded from publishing.",
+          channelImportFailedBlocks: "{{count}} block(s) could not be imported and were skipped. See the developer console for details.",
           configureToken: "Configure your Personal Access Token in the plugin settings.",
           languageChanged: "Language updated. Reload the plugin or restart Obsidian to refresh command names.",
           channelCacheCleared: "User/channel cache cleared.",
@@ -752,6 +835,8 @@ var require_i18n = __commonJS({
           publishCodeBlockFilterDesc: "Comma-separated list of fenced code block languages to remove before sending Markdown to Are.na. Example: `dataview, mermaid`",
           publishStripCalloutsName: "Skip callouts on publish",
           publishStripCalloutsDesc: "Remove Obsidian callout blocks like `> [!note]` before sending Markdown to Are.na.",
+          askFolderOnDownloadName: "Ask for folder when downloading a channel",
+          askFolderOnDownloadDesc: "Show a confirmation prompt with a suggested folder before importing a channel. Disable to use the suggested folder automatically.",
           cacheDiagnosticsTitle: "Cache diagnostics",
           cacheStatusName: "Cache status",
           cacheStatusSummary: "{{total}} API responses \xB7 {{users}} user \xB7 {{channels}} channels \xB7 {{blocks}} blocks \xB7 {{other}} other endpoints \xB7 {{localChannels}} channels in local list",
@@ -800,7 +885,11 @@ var require_i18n = __commonJS({
             loadedSummary: "Mostrando {{visible}}/{{filtered}} \xB7 {{loaded}}",
             loadedCount: "{{count}} cargados",
             loadedCountWithTotal: "{{count}}/{{total}} cargados",
-            emptyWithMore: "{{message}} Carga m\xE1s canales para seguir buscando."
+            emptyWithMore: "{{message}} Carga m\xE1s canales para seguir buscando.",
+            searching: "Buscando en tus canales\u2026",
+            searchingProgress: "Buscando en tus canales\u2026 {{count}}",
+            selectForFolderTitle: "Vincular carpeta a un canal de Are.na existente",
+            createNewButton: "Crear canal nuevo"
           },
           createChannel: {
             title: "Crear canal en Are.na",
@@ -836,10 +925,14 @@ var require_i18n = __commonJS({
           getBlockByIdTitle: "Obtener bloque por ID o URL",
           getBlockByIdPlaceholder: "ID num\xE9rico o URL de Are.na",
           selectDestinationChannel: "Selecciona el canal destino",
-          manualSlugInput: "Introducir slug manual"
+          manualSlugInput: "Introducir slug manual",
+          chooseFolderTitle: "Carpeta destino para \xAB{{title}}\xBB",
+          chooseFolderPlaceholder: "ruta de carpeta del vault",
+          chooseFolderDesc: "Confirma o cambia d\xF3nde se guardar\xE1n las notas de este canal."
         },
         notices: {
           pluginLoaded: "Are.na Bridge v1.0.1-beta.3 cargado.",
+          downloadCancelled: "Descarga cancelada para \xAB{{title}}\xBB.",
           pluginUnloaded: "Are.na Bridge descargado.",
           loadingYourChannels: "Cargando tus canales\u2026",
           loadingChannelsPage: "Cargando canales\u2026 p\xE1g. {{page}} \xB7 {{total}} encontrados",
@@ -873,6 +966,7 @@ var require_i18n = __commonJS({
           pullSkippedToProtectLocalOnlyMarkdown: "Pull omitido para proteger Markdown local que est\xE1 excluido de la publicaci\xF3n.",
           noteUpdatedFromBlock: "Nota actualizada desde bloque {{id}}",
           blockUpdated: "Bloque {{id}} actualizado en Are.na",
+          mediaBlockCannotPush: "Este es un bloque de Imagen/Adjunto/Enlace. Solo se pueden enviar su t\xEDtulo y descripci\xF3n \u2014 el archivo en s\xED no se puede crear ni reemplazar desde una nota.",
           warningLoadingChannelList: "No se pudo cargar la lista de canales: {{error}}",
           notePublished: "Publicado en /{{channel}} como bloque {{id}}",
           couldNotExtractBlockId: "No se pudo extraer el ID.",
@@ -883,6 +977,7 @@ var require_i18n = __commonJS({
           channelImportSummarySkipped: '"{{title}}": {{saved}} bloques importados \xB7 {{skipped}} omitidos por {{flag}}',
           channelImportProtectedLocalOnlyMarkdown: "No se sobrescribieron {{count}} nota(s) para proteger Markdown local excluido de la publicaci\xF3n.",
           blockImportSkippedToProtectLocalOnlyMarkdown: "La nota no se sobrescribi\xF3 para proteger Markdown local excluido de la publicaci\xF3n.",
+          channelImportFailedBlocks: "No se pudieron importar {{count}} bloque(s) y se omitieron. Mira la consola de desarrollador para m\xE1s detalles.",
           configureToken: "Configura tu Personal Access Token en los ajustes del plugin.",
           languageChanged: "Idioma actualizado. Recarga el plugin o reinicia Obsidian para refrescar los nombres de comandos.",
           channelCacheCleared: "Cach\xE9 de usuario/canales vaciada.",
@@ -912,6 +1007,8 @@ var require_i18n = __commonJS({
           publishCodeBlockFilterDesc: "Lista separada por comas con los lenguajes de fenced code blocks que se eliminar\xE1n antes de enviar el Markdown a Are.na. Ejemplo: `dataview, mermaid`",
           publishStripCalloutsName: "Omitir callouts al publicar",
           publishStripCalloutsDesc: "Elimina bloques callout de Obsidian como `> [!note]` antes de enviar el Markdown a Are.na.",
+          askFolderOnDownloadName: "Preguntar carpeta al descargar un canal",
+          askFolderOnDownloadDesc: "Muestra una confirmaci\xF3n con la carpeta sugerida antes de importar un canal. Desact\xEDvalo para usar la sugerida sin preguntar.",
           cacheDiagnosticsTitle: "Diagn\xF3stico de cach\xE9",
           cacheStatusName: "Estado de la cach\xE9",
           cacheStatusSummary: "{{total}} respuestas API \xB7 {{users}} de usuario \xB7 {{channels}} de canales \xB7 {{blocks}} de bloques \xB7 {{other}} de otros endpoints \xB7 {{localChannels}} canales en lista local",
@@ -1059,7 +1156,7 @@ var require_note_utils = __commonJS({
       } else if (type === "Link") {
         const sourceUrl = options.sourceUrl || block.source?.url;
         if (sourceUrl) parts.push(`[${block.source.title || block.title || sourceUrl}](${sourceUrl})`);
-        const description = extractText(block.description);
+        const description = extractText(block.description, { preferMarkdown: true });
         if (description) parts.push("\n" + description);
       } else if (type === "Image") {
         const imageSrc = options.imageSrc || block.image?.src;
@@ -1067,7 +1164,7 @@ var require_note_utils = __commonJS({
           if (options.useObsidianLinks) parts.push(`![[${imageSrc}]]`);
           else parts.push(`![${block.title || ""}](${imageSrc})`);
         }
-        const description = extractText(block.description);
+        const description = extractText(block.description, { preferMarkdown: true });
         if (description) parts.push("\n" + description);
       } else if (type === "Attachment") {
         const attachmentUrl = options.attachmentUrl || block.attachment?.url;
@@ -1075,7 +1172,7 @@ var require_note_utils = __commonJS({
           if (options.useObsidianLinks) parts.push(`[[${attachmentUrl}]]`);
           else parts.push(`[${block.title || "Attachment"}](${attachmentUrl})`);
         }
-        const description = extractText(block.description);
+        const description = extractText(block.description, { preferMarkdown: true });
         if (description) parts.push("\n" + description);
       } else {
         const content = extractText(block.content);
@@ -1385,7 +1482,7 @@ var require_plugin = __commonJS({
         }
         return folder ? { folder, count, counts } : null;
       }
-      resolveChannelFolder(channelSlug, channelTitle = "", channelFolders = null) {
+      resolveChannelFolder(channelSlug, channelTitle = "", channelFolders = null, options = {}) {
         const slug = String(channelSlug || "").trim();
         if (!slug) return normalizePath(this.settings.folder);
         const stored = this.getChannelFolderMappings()[slug] || "";
@@ -1395,8 +1492,28 @@ var require_plugin = __commonJS({
         if (preferred?.folder && (!stored || preferred.count > storedCount)) {
           resolved = preferred.folder;
         }
-        this.recordChannelFolder(slug, resolved);
+        if (options.record !== false) {
+          this.recordChannelFolder(slug, resolved);
+        }
         return resolved;
+      }
+      promptForFolder(suggestedPath, channelTitle = "") {
+        return new Promise((resolve) => {
+          new InputModal(
+            this.app,
+            this.t("prompts.chooseFolderTitle", { title: channelTitle || suggestedPath }),
+            this.t("prompts.chooseFolderPlaceholder"),
+            (value) => resolve(normalizePath(value)),
+            {
+              submitText: this.t("common.accept"),
+              cancelText: this.t("common.cancel"),
+              defaultValue: suggestedPath,
+              description: this.t("prompts.chooseFolderDesc"),
+              showCancel: true,
+              onCancel: () => resolve(null)
+            }
+          ).open();
+        });
       }
       getChannelIdentifier(channel, fallback = "") {
         const identifier = channel?.slug || channel?.id || fallback;
@@ -1770,6 +1887,54 @@ var require_plugin = __commonJS({
       noteHasPublishOnlyContent(body) {
         return this.prepareBodyForArena(body).content !== String(body || "");
       }
+      // Image/Attachment/Link blocks store their editable text in `description`,
+      // not `content`. Are.na silently ignores `content` for these classes.
+      isDescriptionBlockClass(frontmatter) {
+        const cls = String(frontmatter?.class || "").trim().toLowerCase();
+        return cls === "image" || cls === "attachment" || cls === "link";
+      }
+      // True for URLs that point at the imported asset itself: a local/relative
+      // path (no scheme) or an Are.na/CDN asset host. User-authored links to other
+      // sites return false so they survive as annotation text.
+      isAssetUrl(url) {
+        const u = String(url || "").trim();
+        if (!u) return false;
+        if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) return true;
+        try {
+          const host = new URL(u).hostname.toLowerCase();
+          return host.endsWith("are.na") || host.endsWith("cloudfront.net") || host.endsWith("amazonaws.com");
+        } catch {
+          return false;
+        }
+      }
+      // The imported body of a media block embeds the asset (link/embed) alongside
+      // the user's annotation. Strip the asset reference wherever it sits so only
+      // the annotation is pushed to `description` — and so the auto-generated link
+      // is not re-interpreted by Are.na as a real link in the description.
+      extractBlockAnnotation(body) {
+        const isAssetReference = (line) => {
+          const t = line.trim();
+          if (!t) return false;
+          if (/^!?\[\[[^\]]*\]\]$/.test(t)) return true;
+          const img = t.match(/^!\[[^\]]*\]\(([^)]*)\)$/);
+          if (img) return true;
+          const link = t.match(/^\[[^\]]*\]\(([^)]*)\)$/);
+          if (link) return this.isAssetUrl(link[1]);
+          return false;
+        };
+        return String(body || "").split(/\r?\n/).filter((line) => !isAssetReference(line)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      }
+      // Build the PUT payload for an existing block, routing text to `content` and
+      // media annotations to `description`.
+      buildBlockUpdateFields(frontmatter, body, title) {
+        if (this.isDescriptionBlockClass(frontmatter)) {
+          const description = this.extractBlockAnnotation(body);
+          const fields = { title };
+          if (description) fields.description = description;
+          return fields;
+        }
+        return { title, content: body };
+      }
       async getFolderLinkedChannelSlug(folder, files = null) {
         const folderPath = normalizePath(folder?.path || "");
         if (!folderPath) return "";
@@ -2054,12 +2219,19 @@ var require_plugin = __commonJS({
             const canReuseRemoteBlock = !forceRepublishAll && frontmatter.blockid && (!noteChannelSlug || noteChannelSlug === currentChannelIdentifier);
             if (canReuseRemoteBlock) {
               try {
-                block = await this.arena.updateBlock(frontmatter.blockid, publishBody, frontmatter.title || file.basename);
+                block = await this.arena.updateBlock(
+                  frontmatter.blockid,
+                  this.buildBlockUpdateFields(frontmatter, publishBody, frontmatter.title || file.basename)
+                );
               } catch (error) {
                 if (!this.isArenaNotFoundError(error)) throw error;
               }
             }
             if (!block) {
+              if (this.isDescriptionBlockClass(frontmatter)) {
+                skipped++;
+                continue;
+              }
               block = await this.arena.pushBlock(channelRef, publishBody, file.basename);
             }
             this.trackBlockMutation(block, channelIdentifier);
@@ -2281,13 +2453,16 @@ var require_plugin = __commonJS({
             new Notice(this.t("notices.folderLinkedChannelDeleted", { channel: linkedChannelIdentifier }));
           }
         }
+        await this.promptChannelForFolder(folder, files, Boolean(linkedChannelIdentifier));
+      }
+      openCreateChannelForFolder(folder, files, forceRepublishAll = false) {
         new CreateChannelModal(this.app, async (title, visibility) => {
           const notice = new Notice(this.t("notices.creatingChannel", { title }), 0);
           try {
             const channel = await this.arena.createChannel(title, visibility);
             this.trackChannelMutation(channel);
             await this.syncFolderToChannel(folder, files, channel, {
-              forceRepublishAll: Boolean(linkedChannelIdentifier),
+              forceRepublishAll,
               notice
             });
             notice.hide();
@@ -2297,6 +2472,46 @@ var require_plugin = __commonJS({
             new Notice(this.t("notices.genericError", { error: error.message }));
           }
         }, folder.name, { t: this.t }).open();
+      }
+      async promptChannelForFolder(folder, files, forceRepublishAll = false) {
+        const createNew = () => this.openCreateChannelForFolder(folder, files, forceRepublishAll);
+        if (!this.settings.username) {
+          createNew();
+          return;
+        }
+        let channelState;
+        try {
+          channelState = await this.getSelectableChannels();
+        } catch (error) {
+          console.error("getUserChannels error:", error);
+          createNew();
+          return;
+        }
+        if (!channelState.channels.length) {
+          createNew();
+          return;
+        }
+        new ChannelSelectModal(this.app, channelState.channels, async (channel) => {
+          try {
+            await this.syncFolderToChannel(folder, files, channel);
+            await this.persistData();
+          } catch (error) {
+            new Notice(this.t("notices.genericError", { error: error.message }));
+          }
+        }, {
+          t: this.t,
+          title: this.t("modals.channelSelect.selectForFolderTitle"),
+          manualButtonText: this.t("modals.channelSelect.createNewButton"),
+          onManualInput: createNew,
+          hasMore: channelState.hasMore,
+          totalChannels: channelState.total,
+          onLoadMore: async () => this.loadMoreSelectableChannels(),
+          onRefresh: async () => {
+            this.invalidateUserChannelCaches();
+            await this.persistData();
+            return this.refreshSelectableChannels();
+          }
+        }).open();
       }
       async cmdPullFolderFromChannel(folder) {
         if (!this.checkSettings()) return;
@@ -2360,9 +2575,10 @@ var require_plugin = __commonJS({
         const blockId = frontmatter.blockid;
         const title = frontmatter.title || file.basename;
         const { content: publishBody } = this.prepareBodyForArena(body);
+        const isMediaBlock = this.isDescriptionBlockClass(frontmatter);
         if (blockId) {
           try {
-            const block = await this.arena.updateBlock(blockId, publishBody, title);
+            const block = await this.arena.updateBlock(blockId, this.buildBlockUpdateFields(frontmatter, publishBody, title));
             this.trackBlockMutation(block, frontmatter.channel || "");
             await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter);
             if (frontmatter.channel && file.parent?.path) {
@@ -2372,6 +2588,10 @@ var require_plugin = __commonJS({
             new Notice(this.t("notices.blockUpdated", { id: blockId }));
           } catch (error) {
             if (this.isArenaNotFoundError(error)) {
+              if (isMediaBlock) {
+                new Notice(this.t("notices.mediaBlockCannotPush"), 8e3);
+                return;
+              }
               if (frontmatter.channel) {
                 await this.publishNoteToArena(file, frontmatter, publishBody, title, frontmatter.channel, frontmatter.channel);
                 return;
@@ -2381,6 +2601,8 @@ var require_plugin = __commonJS({
             }
             new Notice(this.t("notices.genericError", { error: error.message }));
           }
+        } else if (isMediaBlock) {
+          new Notice(this.t("notices.mediaBlockCannotPush"), 8e3);
         } else {
           await this.promptPushNoteChannel(file, frontmatter, publishBody, title);
         }
@@ -2497,26 +2719,41 @@ var require_plugin = __commonJS({
           channelIdentifier = this.getChannelIdentifier(channel, channelIdentifier);
           const channelTitle = channel?.title || channelIdentifier;
           const { blockIndex, channelFolders } = await this.buildVaultIndexes();
-          const folder = this.resolveChannelFolder(channelIdentifier, channelTitle, channelFolders);
+          let folder = this.resolveChannelFolder(channelIdentifier, channelTitle, channelFolders, { record: false });
+          if (this.settings.askFolderOnDownload) {
+            const chosen = await this.promptForFolder(folder, channelTitle);
+            if (!chosen) {
+              new Notice(this.t("notices.downloadCancelled", { title: channelTitle }));
+              return;
+            }
+            folder = chosen;
+          }
           await this.ensureFolder(folder);
           let saved = 0;
           let skippedByFlag = 0;
           let skippedToProtectLocalOnly = 0;
+          let failed = 0;
           let page = 1;
           while (true) {
             const data = await this.getArenaJson(`/channels/${channelIdentifier}/contents`, { page });
             const blocks = data.data || [];
             for (const block of blocks) {
               if (block.type === "Channel") continue;
-              const result = await this.saveBlock(block, channelIdentifier, folder, blockIndex, transferState);
-              if (result.written) saved++;
-              else if (result.reason === "sync_skip") skippedByFlag++;
-              else if (result.reason === "local_publish_only") skippedToProtectLocalOnly++;
+              try {
+                const result = await this.saveBlock(block, channelIdentifier, folder, blockIndex, transferState);
+                if (result.written) saved++;
+                else if (result.reason === "sync_skip") skippedByFlag++;
+                else if (result.reason === "local_publish_only") skippedToProtectLocalOnly++;
+              } catch (error) {
+                failed++;
+                console.error(`Are.na Bridge: could not import block ${block?.id}:`, error);
+              }
             }
             if (!data.meta?.has_more_pages) break;
-            if (!await this.confirmNextPageLoad(`"${channelTitle}"`, page, saved + skippedByFlag + skippedToProtectLocalOnly, data.meta?.total_count)) break;
+            if (!await this.confirmNextPageLoad(`"${channelTitle}"`, page, saved + skippedByFlag + skippedToProtectLocalOnly + failed, data.meta?.total_count)) break;
             page++;
           }
+          this.recordChannelFolder(channelIdentifier, folder);
           const summary = skippedByFlag > 0 ? this.t("notices.channelImportSummarySkipped", {
             title: channelTitle,
             saved,
@@ -2526,6 +2763,9 @@ var require_plugin = __commonJS({
           new Notice(summary);
           if (skippedToProtectLocalOnly > 0) {
             new Notice(this.t("notices.channelImportProtectedLocalOnlyMarkdown", { count: skippedToProtectLocalOnly }), 8e3);
+          }
+          if (failed > 0) {
+            new Notice(this.t("notices.channelImportFailedBlocks", { count: failed }), 8e3);
           }
           this.showBlockedAssetsNotice(transferState);
         } catch (error) {
@@ -2573,7 +2813,14 @@ var require_plugin = __commonJS({
         const noteContent = `${frontmatterYaml}
 
 ${body}`;
-        const createdFile = await this.app.vault.create(filename, noteContent);
+        let createdFile;
+        try {
+          createdFile = await this.app.vault.create(filename, noteContent);
+        } catch (error) {
+          const fallbackPath = this.getUniqueNotePath(targetFolder, noteTitle);
+          if (fallbackPath === filename) throw error;
+          createdFile = await this.app.vault.create(fallbackPath, noteContent);
+        }
         if (channelSlug) this.recordChannelFolder(channelSlug, targetFolder);
         index.set(blockKey, createdFile);
         return { written: true, reason: "" };
@@ -2641,6 +2888,12 @@ ${body}`;
         new Setting(containerEl).setName(this.plugin.t("settings.folderName")).setDesc(this.plugin.t("settings.folderDesc")).addText(
           (text) => text.setPlaceholder(DEFAULT_FOLDER).setValue(this.plugin.settings.folder).onChange(async (value) => {
             this.plugin.settings.folder = value.trim() || DEFAULT_FOLDER;
+            await this.plugin.saveSettings();
+          })
+        );
+        new Setting(containerEl).setName(this.plugin.t("settings.askFolderOnDownloadName")).setDesc(this.plugin.t("settings.askFolderOnDownloadDesc")).addToggle(
+          (toggle) => toggle.setValue(this.plugin.settings.askFolderOnDownload !== false).onChange(async (value) => {
+            this.plugin.settings.askFolderOnDownload = value;
             await this.plugin.saveSettings();
           })
         );

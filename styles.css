@@ -51,6 +51,10 @@
   overflow-y: auto;
 }
 
+.arena-bridge-channel-select__sentinel {
+  height: 1px;
+}
+
 .arena-bridge-channel-select__item {
   margin-bottom: 2px;
   padding: 8px 12px;

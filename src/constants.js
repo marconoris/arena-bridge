@@ -67,6 +67,7 @@ const DEFAULT_SETTINGS = {
   username: "",
   folder: DEFAULT_FOLDER,
   channelFolders: {},
+  askFolderOnDownload: true,
   downloadAttachments: false,
   attachmentsFolderName: "_assets",
   publishCodeBlockFilter: "",
