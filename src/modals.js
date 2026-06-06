@@ -184,6 +184,7 @@ class ChannelSelectModal extends Modal {
 
   onOpen() {
     const { contentEl } = this;
+    this.closed = false;
     contentEl.addClass("arena-bridge-modal");
     contentEl.createEl("h2", { text: this.title });
     const actionsEl = contentEl.createDiv({ cls: "arena-bridge-channel-select__actions" });
@@ -300,7 +301,7 @@ class ChannelSelectModal extends Modal {
 
     let isLoading = false;
     const loadNextRemoteBatch = async () => {
-      if (isLoading || !this.onLoadMore || !this.hasMore) return;
+      if (isLoading || this.closed || !this.onLoadMore || !this.hasMore) return;
       // The request layer enforces pacing and 429 back-off, so auto-loading
       // never bypasses rate limits.
       isLoading = true;
@@ -315,21 +316,24 @@ class ChannelSelectModal extends Modal {
       );
       try {
         applyChannelState(await this.onLoadMore());
+        // The modal may have closed while the request was in flight. Stop here
+        // so we neither touch detached DOM nor chain another request.
+        if (this.closed) return;
         visibleCount += this.pageSize;
         setMessage("");
         renderList(filter);
       } catch (error) {
-        setMessage(this.t("modals.channelSelect.loadMoreFailed", { error: error.message }));
+        if (!this.closed) setMessage(this.t("modals.channelSelect.loadMoreFailed", { error: error.message }));
       } finally {
         isLoading = false;
       }
       // Continue the search chain: if the query still has no match and more
       // channels remain, fetch the next batch (no debounce — already searching).
-      maybeAutoLoadForSearch();
+      if (!this.closed) maybeAutoLoadForSearch();
     };
 
     const triggerLoadMore = async () => {
-      if (isLoading) return;
+      if (isLoading || this.closed) return;
       const filter = searchInput.value;
       const isFiltering = filter.trim().length > 0;
       const filtered = getFilteredChannels(filter);
@@ -347,7 +351,7 @@ class ChannelSelectModal extends Modal {
     // to prove a channel is not there). This keeps requests minimal and honors
     // Are.na's "incremental, not bulk" guidance — pacing/back-off still apply.
     maybeAutoLoadForSearch = () => {
-      if (isLoading) return;
+      if (isLoading || this.closed) return;
       const filter = searchInput.value.trim();
       if (filter.length < 2) return;
       if (!this.hasMore || !this.onLoadMore) return;
@@ -391,6 +395,9 @@ class ChannelSelectModal extends Modal {
   }
 
   onClose() {
+    // Stop any in-flight/queued auto-load chain (the current HTTP request can
+    // finish but will not render or trigger further requests).
+    this.closed = true;
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;

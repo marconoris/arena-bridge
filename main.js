@@ -437,6 +437,7 @@ var require_modals = __commonJS({
       }
       onOpen() {
         const { contentEl } = this;
+        this.closed = false;
         contentEl.addClass("arena-bridge-modal");
         contentEl.createEl("h2", { text: this.title });
         const actionsEl = contentEl.createDiv({ cls: "arena-bridge-channel-select__actions" });
@@ -534,7 +535,7 @@ var require_modals = __commonJS({
         };
         let isLoading = false;
         const loadNextRemoteBatch = async () => {
-          if (isLoading || !this.onLoadMore || !this.hasMore) return;
+          if (isLoading || this.closed || !this.onLoadMore || !this.hasMore) return;
           isLoading = true;
           const filter = searchInput.value;
           const progressLabel = Number.isFinite(this.totalChannels) ? `${this.channels.length}/${this.totalChannels}` : `${this.channels.length}`;
@@ -543,18 +544,19 @@ var require_modals = __commonJS({
           );
           try {
             applyChannelState(await this.onLoadMore());
+            if (this.closed) return;
             visibleCount += this.pageSize;
             setMessage("");
             renderList(filter);
           } catch (error) {
-            setMessage(this.t("modals.channelSelect.loadMoreFailed", { error: error.message }));
+            if (!this.closed) setMessage(this.t("modals.channelSelect.loadMoreFailed", { error: error.message }));
           } finally {
             isLoading = false;
           }
-          maybeAutoLoadForSearch();
+          if (!this.closed) maybeAutoLoadForSearch();
         };
         const triggerLoadMore = async () => {
-          if (isLoading) return;
+          if (isLoading || this.closed) return;
           const filter = searchInput.value;
           const isFiltering = filter.trim().length > 0;
           const filtered = getFilteredChannels(filter);
@@ -566,7 +568,7 @@ var require_modals = __commonJS({
           await loadNextRemoteBatch();
         };
         maybeAutoLoadForSearch = () => {
-          if (isLoading) return;
+          if (isLoading || this.closed) return;
           const filter = searchInput.value.trim();
           if (filter.length < 2) return;
           if (!this.hasMore || !this.onLoadMore) return;
@@ -601,6 +603,7 @@ var require_modals = __commonJS({
         searchInput.focus();
       }
       onClose() {
+        this.closed = true;
         if (this.observer) {
           this.observer.disconnect();
           this.observer = null;
