@@ -2463,6 +2463,24 @@ var require_plugin = __commonJS({
         }
         return candidate;
       }
+      // Renames a note whose block has a new title, but only if the file still has a
+      // name taken from the block: its previous title or the generic "Block {id}".
+      // A name chosen by the user is kept.
+      async renameToBlockTitle(file, block, previousTitle = "") {
+        const toName = (title) => sanitizeFilename(String(title)).normalize("NFC");
+        const isNamedAfter = (name) => file.basename === name || file.basename.startsWith(`${name} `) && /^\d{1,2}$/.test(file.basename.slice(name.length + 1));
+        if (!block?.title || isNamedAfter(toName(block.title))) return;
+        const blockNames = SUPPORTED_LANGUAGES.map((language) => `${createTranslator(language).t("common.block")} ${block.id}`);
+        if (previousTitle) blockNames.push(toName(previousTitle));
+        if (!blockNames.some(isNamedAfter)) return;
+        const isLinkedFromExcluded = Object.entries(this.app.metadataCache.resolvedLinks || {}).some(([source, targets]) => targets[file.path] && this.isPathExcluded(source));
+        if (isLinkedFromExcluded) return;
+        try {
+          await this.app.fileManager.renameFile(file, this.getUniqueNotePath(file.parent?.path || "", toName(block.title)));
+        } catch (error) {
+          console.error(`Are.na Bridge: could not rename ${file.path}:`, error);
+        }
+      }
       async mergeArenaFrontmatter(file, block, channelSlug = "", existingFrontmatter = {}, bodyHash = "") {
         const arenaFrontmatter = getArenaFrontmatter(block, channelSlug, existingFrontmatter);
         if (bodyHash) arenaFrontmatter[SYNCED_HASH_KEY] = bodyHash;
@@ -2497,6 +2515,7 @@ var require_plugin = __commonJS({
             }
             const { content: publishBody } = this.prepareBodyForArena(body);
             let block = null;
+            let previousTitle = "";
             const currentChannelIdentifier = String(channelIdentifier || channelRef || "").trim();
             const noteChannelSlug = String(frontmatter.channel || "").trim();
             const canReuseRemoteBlock = !forceRepublishAll && frontmatter.blockid && (!noteChannelSlug || noteChannelSlug === currentChannelIdentifier);
@@ -2507,6 +2526,7 @@ var require_plugin = __commonJS({
                   remoteChanged.push(file);
                   continue;
                 }
+                previousTitle = remote?.title || "";
                 block = await this.arena.updateBlock(
                   frontmatter.blockid,
                   this.buildBlockUpdateFields(frontmatter, publishBody, frontmatter.title || file.basename)
@@ -2530,6 +2550,7 @@ var require_plugin = __commonJS({
               frontmatter,
               this.getPushedBodyHash(file, frontmatter, publishBody, block)
             );
+            await this.renameToBlockTitle(file, block, previousTitle);
             uploaded++;
           }
           const summary = skipped > 0 ? this.t("notices.folderUploadSummarySkipped", {
@@ -2876,6 +2897,7 @@ var require_plugin = __commonJS({
             return;
           }
           await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter, hashBody(newBody));
+          await this.renameToBlockTitle(file, block, frontmatter.title);
           if (frontmatter.channel && file.parent?.path) {
             this.recordChannelFolder(frontmatter.channel, file.parent.path);
           }
@@ -2900,8 +2922,10 @@ var require_plugin = __commonJS({
         const { content: publishBody } = this.prepareBodyForArena(body);
         const isMediaBlock = this.isDescriptionBlockClass(frontmatter);
         if (blockId) {
+          let previousTitle = "";
           try {
             const remote = await this.getArenaJson(`/blocks/${blockId}`);
+            previousTitle = remote?.title || "";
             if (hasUnseenRemoteChanges(frontmatter, remote, this.getLocalAssetLine(file, body, remote))) {
               const proceed = await new Promise((resolve) => {
                 new ConfirmModal(
@@ -2934,6 +2958,7 @@ var require_plugin = __commonJS({
               frontmatter,
               this.getPushedBodyHash(file, frontmatter, publishBody, block)
             );
+            await this.renameToBlockTitle(file, block, previousTitle);
             if (frontmatter.channel && file.parent?.path) {
               this.recordChannelFolder(frontmatter.channel, file.parent.path);
             }
@@ -3173,6 +3198,7 @@ var require_plugin = __commonJS({
             return { written: false, reason: "local_changes", file: existing };
           }
           await this.mergeArenaFrontmatter(existing, block, channelSlug, frontmatter, hashBody(body2));
+          await this.renameToBlockTitle(existing, block, frontmatter.title);
           if (channelSlug && existing.parent?.path) {
             this.recordChannelFolder(channelSlug, existing.parent.path);
           }

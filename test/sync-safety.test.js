@@ -453,3 +453,83 @@ test("a downloaded image is fetched again only if its file is gone", async () =>
   assert.equal(downloads(), 2);
   assert.equal(env.body(fotoPath), "![[_assets/Foto-7.jpg]]");
 });
+
+// ---------------------------------------------------------------- 6. File names
+
+const names = (env) => env.vault.getMarkdownFiles().map((file) => file.path.replace("arena/Canal/", "")).sort();
+
+test("a note with the generic name is renamed once its block has a title", async () => {
+  const env = await importedChannel([textBlock(45410736, "Uno", { title: null }), textBlock(2, "Dos", { title: null })]);
+  assert.deepEqual(names(env), ["Bloque 2.md", "Bloque 45410736.md"]);
+
+  // The title may have reached the frontmatter in an earlier sync, under another language.
+  env.edit("arena/Canal/Bloque 2.md", /title: .*\n/, "title: \"Ciclos\"\n");
+  await env.plugin.app.fileManager.renameFile(env.file("arena/Canal/Bloque 2.md"), "arena/Canal/Block 2.md");
+  env.arena.blocks.get("2").title = "Ciclos";
+  env.arena.blocks.get("45410736").title = "Arte: y transformación";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(names(env), ["Arte- y transformación.md", "Ciclos.md"]);
+
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(names(env), ["Arte- y transformación.md", "Ciclos.md"]);
+});
+
+test("a new title renames the file on import and on pull", async () => {
+  const env = await importedChannel([textBlock(1, "Uno", { title: "Viejo" })]);
+  env.arena.blocks.get("1").title = "Nuevo";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(names(env), ["Nuevo.md"]);
+  env.arena.blocks.get("1").title = "Más nuevo";
+  await env.plugin.cmdPullBlock(env.file("arena/Canal/Nuevo.md"));
+  assert.deepEqual(names(env), ["Más nuevo.md"]);
+});
+
+test("a title changed in the note renames the file on push and on folder upload", async () => {
+  const env = await importedChannel([textBlock(1, "Uno", { title: "Viejo" })]);
+  env.edit("arena/Canal/Viejo.md", "\"Viejo\"", "\"Nuevo\"");
+  await env.plugin.cmdPushNote(env.file("arena/Canal/Viejo.md"));
+  assert.deepEqual(names(env), ["Nuevo.md"]);
+  env.edit("arena/Canal/Nuevo.md", "\"Nuevo\"", "\"Más nuevo\"");
+  await env.plugin.cmdUploadFolderAsChannel(env.file("arena/Canal"));
+  assert.deepEqual(names(env), ["Más nuevo.md"]);
+});
+
+test("a file name chosen by the user is kept", async () => {
+  const env = await importedChannel([textBlock(1, "Uno", { title: "Viejo" })]);
+  await env.plugin.app.fileManager.renameFile(env.file("arena/Canal/Viejo.md"), "arena/Canal/Mi nombre.md");
+  env.arena.blocks.get("1").title = "Nuevo";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(names(env), ["Mi nombre.md"]);
+  assert.equal(env.frontmatter("arena/Canal/Mi nombre.md").title, "Nuevo");
+});
+
+test("a rename never replaces another note, and losing the title keeps the name", async () => {
+  const env = await importedChannel([textBlock(1, "Uno", { title: "A" }), textBlock(2, "Dos", { title: "B" })]);
+  env.arena.blocks.get("2").title = "A";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(names(env), ["A 2.md", "A.md"]);
+  assert.equal(env.body("arena/Canal/A.md"), "Uno");
+
+  env.arena.blocks.get("2").title = null;
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(names(env), ["A 2.md", "A.md"]);
+});
+
+test("a note linked from an excluded folder is not renamed", async () => {
+  const env = await importedChannel([textBlock(1, "Uno", { title: "Viejo" })], {
+    notes: { "Libellus/entrada.md": "[[Viejo]]" },
+    settings: { excludedFolders: ["Libellus"] },
+  });
+  env.plugin.app.metadataCache.resolvedLinks = { "Libellus/entrada.md": { "arena/Canal/Viejo.md": 1 } };
+  env.arena.blocks.get("1").title = "Nuevo";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.ok(env.file("arena/Canal/Viejo.md"));
+});
+
+test("a locally edited note keeps its name until it is synced", async () => {
+  const env = await importedChannel([textBlock(1, "Uno", { title: "Viejo" })]);
+  env.edit("arena/Canal/Viejo.md", "Uno", "Uno local");
+  env.arena.blocks.get("1").title = "Nuevo";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(names(env), ["Viejo.md"]);
+});

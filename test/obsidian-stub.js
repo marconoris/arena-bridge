@@ -16,8 +16,11 @@ class TFolder {
 
 class TFile {
   constructor(filePath, parent) {
-    this.path = filePath;
     this.parent = parent;
+    this.setPath(filePath);
+  }
+  setPath(filePath) {
+    this.path = filePath;
     this.name = filePath.split("/").pop();
     this.extension = this.name.split(".").pop();
     this.basename = this.name.slice(0, -(this.extension.length + 1));
@@ -249,12 +252,21 @@ async function createPlugin({ notes = {}, blocks = [], settings = {}, onModal = 
         const { frontmatter } = parseNote(vault.contents.get(file.path));
         return frontmatter ? { frontmatter } : {};
       },
+      resolvedLinks: {},
       // Obsidian resolves a link by the end of the path.
       getFirstLinkpathDest(linkPath) {
         return vault.getAllLoadedFiles().find((item) => `/${item.path}`.endsWith(`/${linkPath}`)) || null;
       },
     },
     fileManager: {
+      async renameFile(file, newPath) {
+        if (vault.items.has(newPath)) throw new Error("Destination file already exists!");
+        const content = vault.contents.get(file.path);
+        vault.remove(file.path);
+        file.setPath(newPath);
+        vault.items.set(newPath, file);
+        vault.contents.set(newPath, content);
+      },
       async processFrontMatter(file, update) {
         const { frontmatter, body } = parseNote(vault.contents.get(file.path));
         const next = frontmatter || {};

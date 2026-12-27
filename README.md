@@ -140,6 +140,7 @@ Important details:
 
 - `blockid` is the reference used for future pull and push operations.
 - Existing notes are matched by `blockid`, not by filename.
+- When a block has a new title, the next import, pull or push also renames the note, as long as the file is still named after the block (its previous title or the generic `Block 12345`). A name you chose yourself is kept.
 - If you move imported channel notes to another folder inside the vault, future channel syncs will prefer that new location.
 - Non-Are.na frontmatter keys are preserved.
 - If a note has `arena_skip_sync: true`, it is excluded from pull, push, and folder upload operations.
@@ -169,7 +170,7 @@ Before updating an existing block, a push or folder upload fetches it and compar
 
 ### Excluded Folders
 
-Notes in an excluded folder are never matched by `blockid`, do not influence where a channel is saved, and cannot be pulled, pushed, or used as an import destination. If a channel contains a block whose only note is in an excluded folder, the import creates a separate note in the channel folder.
+Notes in an excluded folder are never matched by `blockid`, do not influence where a channel is saved, and cannot be pulled, pushed, or used as an import destination. A note linked from an excluded folder is not renamed when its block gets a new title, because Obsidian would edit that link. If a channel contains a block whose only note is in an excluded folder, the import creates a separate note in the channel folder.
 
 ## Supported Block Types
 
