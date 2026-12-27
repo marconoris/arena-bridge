@@ -14,7 +14,8 @@ var require_constants = __commonJS({
     var SYNC_SKIP_FLAG = "arena_skip_sync";
     var ARENA_PAGE_SIZE = 50;
     var CHANNEL_SELECT_BATCH_SIZE = 12;
-    var ARENA_REQUEST_DELAY_MS = 500;
+    var ARENA_REQUEST_DELAY_MS = 600;
+    var MAX_AUTO_SEARCH_BATCHES = 3;
     var ARENA_MAX_PAGES_PER_RUN = 10;
     var ARENA_MAX_ASSET_DOWNLOADS_PER_RUN = 20;
     var ARENA_RESPONSE_CACHE_LIMIT = 25;
@@ -86,6 +87,7 @@ var require_constants = __commonJS({
         totalChannels: null,
         exhausted: false
       },
+      channelBrowserPer: null,
       responseCache: {}
     };
     module2.exports = {
@@ -95,6 +97,7 @@ var require_constants = __commonJS({
       ARENA_PAGE_SIZE,
       CHANNEL_SELECT_BATCH_SIZE,
       ARENA_REQUEST_DELAY_MS,
+      MAX_AUTO_SEARCH_BATCHES,
       ARENA_MAX_PAGES_PER_RUN,
       ARENA_MAX_ASSET_DOWNLOADS_PER_RUN,
       ARENA_RESPONSE_CACHE_LIMIT,
@@ -111,7 +114,7 @@ var require_arena_client = __commonJS({
   "src/arena-client.js"(exports2, module2) {
     "use strict";
     var { requestUrl } = require("obsidian");
-    var { ARENA_API, ARENA_PAGE_SIZE, ARENA_REQUEST_DELAY_MS } = require_constants();
+    var { ARENA_API, ARENA_REQUEST_DELAY_MS } = require_constants();
     function sleep(ms) {
       return new Promise((resolve) => setTimeout(resolve, ms));
     }
@@ -136,6 +139,19 @@ var require_arena_client = __commonJS({
         this.base = ARENA_API;
         this.minRequestGapMs = options.minRequestGapMs ?? ARENA_REQUEST_DELAY_MS;
         this.lastRequestAt = 0;
+        this.tier = "";
+        this.rateLimit = null;
+      }
+      // Adapt the request gap to the account's real per-minute limit, with 20%
+      // headroom. 304 revalidations count against the quota too, so there is no
+      // free request to be more aggressive with.
+      updatePacing(headers) {
+        const limit = parseInt(getHeaderValue(headers, "X-RateLimit-Limit") || "", 10);
+        if (!Number.isFinite(limit) || limit <= 0) return;
+        this.rateLimit = limit;
+        this.tier = getHeaderValue(headers, "X-RateLimit-Tier") || this.tier;
+        const gap = Math.ceil(6e4 / limit * 1.2);
+        this.minRequestGapMs = Math.min(Math.max(gap, 100), 1e4);
       }
       headers() {
         return {
@@ -169,6 +185,7 @@ var require_arena_client = __commonJS({
             throw: false
           });
           lastStatus = response.status;
+          this.updatePacing(response.headers);
           if (response.status === 429) {
             const waitMs = this.getRetryDelayMs(response.headers, attempt);
             console.warn(`arena-manager: rate limit, esperando ${waitMs}ms`);
@@ -231,17 +248,14 @@ var require_arena_client = __commonJS({
         });
         return result.data;
       }
-      async getChannelContentsPage(slug, page = 1, per = ARENA_PAGE_SIZE) {
-        return this.get(`/channels/${slug}/contents`, { page, per });
-      }
       async getBlock(id) {
         return this.get(`/blocks/${id}`);
       }
-      async getChannel(slug) {
-        return this.get(`/channels/${slug}`);
-      }
-      async getUser(username) {
-        return this.get(`/users/${username}`);
+      // Cheap authenticated call used by the settings "test connection" button.
+      // Returns the user plus the tier/limit captured from the response headers.
+      async testConnection(username) {
+        const user = await this.get(`/users/${encodeURIComponent(username)}`);
+        return { user, tier: this.tier || "", limit: this.rateLimit || null };
       }
       async pushBlock(channelId, content, title = "") {
         return this.post("/blocks", { value: content, title, channel_ids: [channelId] });
@@ -256,9 +270,6 @@ var require_arena_client = __commonJS({
       async createChannel(title, visibility = "public") {
         return this.post("/channels", { title, visibility });
       }
-      async getUserContentsPage(username, page = 1, per = ARENA_PAGE_SIZE) {
-        return this.get(`/users/${username}/contents`, { page, per });
-      }
     };
     module2.exports = { ArenaClient };
   }
@@ -269,6 +280,7 @@ var require_modals = __commonJS({
   "src/modals.js"(exports2, module2) {
     "use strict";
     var { Modal } = require("obsidian");
+    var { MAX_AUTO_SEARCH_BATCHES } = require_constants();
     var MODAL_FALLBACKS = {
       "common.accept": "OK",
       "common.cancel": "Cancel",
@@ -294,6 +306,8 @@ var require_modals = __commonJS({
       "modals.channelSelect.emptyWithMore": "{{message}} Load more channels to keep searching.",
       "modals.channelSelect.searching": "Searching your channels\u2026",
       "modals.channelSelect.searchingProgress": "Searching your channels\u2026 {{count}}",
+      "modals.channelSelect.searchPaused": "Search paused to respect Are.na rate limits.",
+      "modals.channelSelect.continueSearch": "Keep searching",
       "modals.createChannel.title": "Create Are.na channel",
       "modals.createChannel.nameLabel": "Channel name",
       "modals.createChannel.namePlaceholder": "My channel",
@@ -453,6 +467,27 @@ var require_modals = __commonJS({
         };
         let maybeAutoLoadForSearch = () => {
         };
+        let autoSearchBatches = 0;
+        let continueButton = null;
+        const hideContinueButton = () => {
+          if (!continueButton) return;
+          continueButton.remove();
+          continueButton = null;
+        };
+        const showContinueButton = () => {
+          setMessage(this.t("modals.channelSelect.searchPaused"));
+          if (continueButton) return;
+          continueButton = contentEl.createEl("button", {
+            text: this.t("modals.channelSelect.continueSearch"),
+            cls: "arena-bridge-channel-select__continue"
+          });
+          continueButton.onclick = () => {
+            autoSearchBatches = 0;
+            hideContinueButton();
+            setMessage("");
+            maybeAutoLoadForSearch();
+          };
+        };
         const setMessage = (message = "") => {
           if (!messageEl) {
             messageEl = contentEl.createDiv({ cls: "arena-bridge-channel-select__message" });
@@ -573,6 +608,11 @@ var require_modals = __commonJS({
           if (filter.length < 2) return;
           if (!this.hasMore || !this.onLoadMore) return;
           if (getFilteredChannels(filter).length > 0) return;
+          if (autoSearchBatches >= MAX_AUTO_SEARCH_BATCHES) {
+            showContinueButton();
+            return;
+          }
+          autoSearchBatches++;
           loadNextRemoteBatch();
         };
         this.observer = new IntersectionObserver(
@@ -596,6 +636,8 @@ var require_modals = __commonJS({
         renderList();
         searchInput.addEventListener("input", () => {
           visibleCount = this.pageSize;
+          autoSearchBatches = 0;
+          hideContinueButton();
           renderList(searchInput.value);
           if (this.searchLoadTimer) clearTimeout(this.searchLoadTimer);
           this.searchLoadTimer = setTimeout(() => maybeAutoLoadForSearch(), 350);
@@ -719,6 +761,8 @@ var require_i18n = __commonJS({
             emptyWithMore: "{{message}} Load more channels to keep searching.",
             searching: "Searching your channels\u2026",
             searchingProgress: "Searching your channels\u2026 {{count}}",
+            searchPaused: "Search paused to respect Are.na rate limits.",
+            continueSearch: "Keep searching",
             selectForFolderTitle: "Link folder to an existing Are.na channel",
             createNewButton: "Create new channel"
           },
@@ -797,6 +841,10 @@ var require_i18n = __commonJS({
           pullSkippedToProtectLocalOnlyMarkdown: "Pull skipped to protect local-only Markdown that is excluded from publishing.",
           noteUpdatedFromBlock: "Note updated from block {{id}}",
           blockUpdated: "Block {{id}} updated on Are.na",
+          remoteBlockChanged: "Block {{id}} changed on Are.na after this note's last sync ({{date}}). Overwrite the remote version with this note?",
+          pushCancelled: "Push cancelled. Use Pull to bring the remote changes into this note first.",
+          connectionOk: "Connected as {{user}} \xB7 tier {{tier}} \xB7 {{limit}} requests/min",
+          connectionFailed: "Connection failed: {{error}}",
           mediaBlockCannotPush: "This is an Image/Attachment/Link block. Only its title and description can be pushed \u2014 the file itself cannot be created or replaced from a note.",
           warningLoadingChannelList: "Could not load the channel list: {{error}}",
           notePublished: "Published to /{{channel}} as block {{id}}",
@@ -823,6 +871,9 @@ var require_i18n = __commonJS({
           usernameName: "Username (slug)",
           usernameDesc: "Your Are.na slug, for example `marco-noris`.",
           usernamePlaceholder: "your-username",
+          testConnectionName: "Test connection",
+          testConnectionDesc: "Verify the token and username against Are.na, and show your rate-limit tier.",
+          testConnectionButton: "Test",
           languageName: "Language",
           languageDesc: "Default UI language for the plugin. Command names update after reloading the plugin.",
           languageAuto: "Auto (system)",
@@ -891,6 +942,8 @@ var require_i18n = __commonJS({
             emptyWithMore: "{{message}} Carga m\xE1s canales para seguir buscando.",
             searching: "Buscando en tus canales\u2026",
             searchingProgress: "Buscando en tus canales\u2026 {{count}}",
+            searchPaused: "B\xFAsqueda en pausa para respetar los l\xEDmites de Are.na.",
+            continueSearch: "Seguir buscando",
             selectForFolderTitle: "Vincular carpeta a un canal de Are.na existente",
             createNewButton: "Crear canal nuevo"
           },
@@ -969,6 +1022,10 @@ var require_i18n = __commonJS({
           pullSkippedToProtectLocalOnlyMarkdown: "Pull omitido para proteger Markdown local que est\xE1 excluido de la publicaci\xF3n.",
           noteUpdatedFromBlock: "Nota actualizada desde bloque {{id}}",
           blockUpdated: "Bloque {{id}} actualizado en Are.na",
+          remoteBlockChanged: "El bloque {{id}} cambi\xF3 en Are.na despu\xE9s de la \xFAltima sincronizaci\xF3n de esta nota ({{date}}). \xBFSobrescribir la versi\xF3n remota con esta nota?",
+          pushCancelled: "Push cancelado. Usa Pull para traer primero los cambios remotos a esta nota.",
+          connectionOk: "Conectado como {{user}} \xB7 tier {{tier}} \xB7 {{limit}} peticiones/min",
+          connectionFailed: "Fallo de conexi\xF3n: {{error}}",
           mediaBlockCannotPush: "Este es un bloque de Imagen/Adjunto/Enlace. Solo se pueden enviar su t\xEDtulo y descripci\xF3n \u2014 el archivo en s\xED no se puede crear ni reemplazar desde una nota.",
           warningLoadingChannelList: "No se pudo cargar la lista de canales: {{error}}",
           notePublished: "Publicado en /{{channel}} como bloque {{id}}",
@@ -995,6 +1052,9 @@ var require_i18n = __commonJS({
           usernameName: "Usuario (slug)",
           usernameDesc: "Tu slug de Are.na, ej. `marco-noris`.",
           usernamePlaceholder: "tu-usuario",
+          testConnectionName: "Probar conexi\xF3n",
+          testConnectionDesc: "Verifica el token y el usuario contra Are.na, y muestra tu tier de l\xEDmite de peticiones.",
+          testConnectionButton: "Probar",
           languageName: "Idioma",
           languageDesc: "Idioma por defecto de la interfaz del plugin. Los nombres de comandos cambian al recargar el plugin.",
           languageAuto: "Autom\xE1tico (sistema)",
@@ -1105,19 +1165,29 @@ var require_note_utils = __commonJS({
       return isTruthyFrontmatterValue(frontmatter[SYNC_SKIP_FLAG]);
     }
     function getArenaFrontmatter(block, channelSlug = "", existingFrontmatter = {}) {
+      const channel = String(channelSlug || existingFrontmatter.channel || "").trim();
       const frontmatter = {
         blockid: block.id,
         class: block.class || block.type || "",
         title: block.title || "",
         user: block.user?.slug || "",
-        channel: channelSlug,
         created_at: formatDate(block.created_at),
-        updated_at: formatDate(block.updated_at)
+        // Full timestamp (not date-only): this is what conflict detection compares
+        // against the remote block's updated_at on push.
+        updated_at: String(block.updated_at || "")
       };
+      if (channel) frontmatter.channel = channel;
       if (block.source?.title) frontmatter.source_title = block.source.title;
       if (block.source?.url) frontmatter.source_url = block.source.url;
       if (isSyncSkipped(existingFrontmatter)) frontmatter[SYNC_SKIP_FLAG] = true;
       return frontmatter;
+    }
+    function remoteChangedSinceSync(localUpdatedAt, remoteUpdatedAt) {
+      const local = String(localUpdatedAt || "").trim();
+      const remote = String(remoteUpdatedAt || "").trim();
+      if (!local || !remote) return false;
+      if (local.length === 10) return remote.slice(0, 10) !== local;
+      return remote !== local;
     }
     function stringifyFrontmatterValue(value) {
       if (typeof value === "boolean") return value ? "true" : "false";
@@ -1158,7 +1228,7 @@ var require_note_utils = __commonJS({
         if (text) parts.push(text);
       } else if (type === "Link") {
         const sourceUrl = options.sourceUrl || block.source?.url;
-        if (sourceUrl) parts.push(`[${block.source.title || block.title || sourceUrl}](${sourceUrl})`);
+        if (sourceUrl) parts.push(`[${block.source?.title || block.title || sourceUrl}](${sourceUrl})`);
         const description = extractText(block.description, { preferMarkdown: true });
         if (description) parts.push("\n" + description);
       } else if (type === "Image") {
@@ -1186,10 +1256,10 @@ var require_note_utils = __commonJS({
       return parts.filter(Boolean).join("\n\n");
     }
     function splitNoteContent(noteContent) {
-      const match = noteContent.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+      const match = noteContent.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
       if (!match) return { frontmatterRaw: "", body: noteContent, hasFrontmatter: false };
       return {
-        frontmatterRaw: match[1],
+        frontmatterRaw: match[1].replace(/\r\n/g, "\n"),
         body: match[2].trim(),
         hasFrontmatter: true
       };
@@ -1311,6 +1381,7 @@ ${frontmatterRaw}
       sanitizeFolderName,
       isSyncSkipped,
       getArenaFrontmatter,
+      remoteChangedSinceSync,
       frontmatterObjectToYaml,
       blockToContent,
       splitNoteContent,
@@ -1334,6 +1405,7 @@ var require_plugin = __commonJS({
       ARENA_FRONTMATTER_KEYS,
       DEFAULT_SETTINGS,
       CHANNEL_SELECT_BATCH_SIZE,
+      ARENA_PAGE_SIZE,
       ARENA_MAX_PAGES_PER_RUN,
       ARENA_MAX_ASSET_DOWNLOADS_PER_RUN,
       ARENA_RESPONSE_CACHE_LIMIT,
@@ -1348,6 +1420,7 @@ var require_plugin = __commonJS({
       sanitizeFolderName,
       isSyncSkipped,
       getArenaFrontmatter,
+      remoteChangedSinceSync,
       frontmatterObjectToYaml,
       blockToContent,
       splitNoteContent,
@@ -1373,9 +1446,16 @@ var require_plugin = __commonJS({
     }
     var ArenaManagerPlugin = class extends Plugin {
       async onload() {
-        await this.loadSettings();
         this.cacheDirty = false;
+        this.responseCacheDirty = false;
         this.cacheTouches = {};
+        this.saveSettingsTimer = null;
+        await this.loadSettings();
+        if (this.pendingCacheMigration) {
+          this.pendingCacheMigration = false;
+          this.responseCacheDirty = true;
+          await this.persistData();
+        }
         this.arena = new ArenaClient(this.settings.token);
         this.addSettingTab(new ArenaSettingsTab(this.app, this));
         this.registerCommands();
@@ -1383,6 +1463,11 @@ var require_plugin = __commonJS({
         console.log(this.t("notices.pluginLoaded"));
       }
       onunload() {
+        if (this.saveSettingsTimer) {
+          clearTimeout(this.saveSettingsTimer);
+          this.saveSettingsTimer = null;
+          this.saveSettings().catch((error) => console.error("Are.na Bridge: could not flush settings on unload:", error));
+        }
         console.log(this.t("notices.pluginUnloaded"));
       }
       applyI18n() {
@@ -1390,7 +1475,17 @@ var require_plugin = __commonJS({
         this.t = (key, variables = {}) => this.i18n.t(key, variables);
       }
       async loadSettings() {
-        this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+        const stored = await this.loadData() || {};
+        this.settings = Object.assign({}, DEFAULT_SETTINGS, stored);
+        const fileCache = await this.readResponseCacheFile();
+        if (fileCache) {
+          this.settings.responseCache = fileCache;
+        }
+        this.pendingCacheMigration = !fileCache && stored.responseCache && typeof stored.responseCache === "object" && Object.keys(stored.responseCache).length > 0;
+        if (this.settings.channelBrowserPer !== ARENA_PAGE_SIZE) {
+          this.settings.channelBrowserPer = ARENA_PAGE_SIZE;
+          this.settings.channelBrowser = createChannelBrowserState();
+        }
         if (!SUPPORTED_LANGUAGES.includes(this.settings.language) && this.settings.language !== LANGUAGE_PREFERENCE_AUTO) {
           this.settings.language = LANGUAGE_PREFERENCE_AUTO;
         }
@@ -1421,14 +1516,56 @@ var require_plugin = __commonJS({
         this.applyI18n();
       }
       async saveSettings() {
-        await this.saveData(this.settings);
-        this.arena = new ArenaClient(this.settings.token);
-        this.cacheDirty = false;
+        if (this.saveSettingsTimer) {
+          clearTimeout(this.saveSettingsTimer);
+          this.saveSettingsTimer = null;
+        }
+        await this.persistData();
+        if (!this.arena || this.arena.token !== this.settings.token) {
+          this.arena = new ArenaClient(this.settings.token);
+        }
         this.applyI18n();
       }
+      queueSaveSettings(delayMs = 600) {
+        if (this.saveSettingsTimer) clearTimeout(this.saveSettingsTimer);
+        this.saveSettingsTimer = setTimeout(() => {
+          this.saveSettingsTimer = null;
+          this.saveSettings().catch((error) => console.error("Are.na Bridge: could not save settings:", error));
+        }, delayMs);
+      }
       async persistData() {
-        await this.saveData(this.settings);
+        const { responseCache, ...persistable } = this.settings;
+        await this.saveData(persistable);
+        if (this.responseCacheDirty) {
+          await this.writeResponseCacheFile();
+          this.responseCacheDirty = false;
+        }
         this.cacheDirty = false;
+      }
+      getResponseCacheFilePath() {
+        return `${this.manifest.dir}/arena-cache.json`;
+      }
+      async readResponseCacheFile() {
+        try {
+          const adapter = this.app.vault.adapter;
+          const path = this.getResponseCacheFilePath();
+          if (!await adapter.exists(path)) return null;
+          const parsed = JSON.parse(await adapter.read(path));
+          return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+        } catch (error) {
+          console.error("Are.na Bridge: could not read response cache file:", error);
+          return null;
+        }
+      }
+      async writeResponseCacheFile() {
+        try {
+          await this.app.vault.adapter.write(
+            this.getResponseCacheFilePath(),
+            JSON.stringify(this.getResponseCache())
+          );
+        } catch (error) {
+          console.error("Are.na Bridge: could not write response cache file:", error);
+        }
       }
       getChannelFolderMappings() {
         if (!this.settings.channelFolders || typeof this.settings.channelFolders !== "object" || Array.isArray(this.settings.channelFolders)) {
@@ -1643,6 +1780,7 @@ var require_plugin = __commonJS({
         };
         this.pruneResponseCache();
         this.cacheDirty = true;
+        this.responseCacheDirty = true;
         return response.data;
       }
       setArenaJsonCache(path, params = {}, data, etag = null) {
@@ -1658,6 +1796,7 @@ var require_plugin = __commonJS({
         };
         this.pruneResponseCache();
         this.cacheDirty = true;
+        this.responseCacheDirty = true;
       }
       invalidateArenaCache(prefixes = []) {
         if (!Array.isArray(prefixes) || prefixes.length === 0) return;
@@ -1670,7 +1809,10 @@ var require_plugin = __commonJS({
           delete touches[key];
           changed = true;
         });
-        if (changed) this.cacheDirty = true;
+        if (changed) {
+          this.cacheDirty = true;
+          this.responseCacheDirty = true;
+        }
       }
       updateChannelsCacheEntry(channel) {
         if (!channel) return;
@@ -1767,6 +1909,7 @@ var require_plugin = __commonJS({
         this.settings.responseCache = {};
         this.cacheTouches = {};
         this.cacheDirty = true;
+        this.responseCacheDirty = true;
         await this.persistData();
       }
       async refreshSelectableChannels() {
@@ -1797,7 +1940,7 @@ var require_plugin = __commonJS({
             const page = state.nextPage;
             const totalLabel = Number.isFinite(state.totalChannels) ? `${channels.length}/${state.totalChannels}` : `${channels.length}`;
             notice.setMessage(this.t("notices.loadingChannelsPage", { page, total: totalLabel }));
-            const data = await this.getArenaJson(`/users/${this.settings.username}/contents`, { page });
+            const data = await this.getArenaJson(`/users/${this.settings.username}/contents`, { page, per: ARENA_PAGE_SIZE });
             state.nextPage = page + 1;
             scannedPages++;
             const items = (data.data || []).filter((item) => item.type === "Channel");
@@ -1833,14 +1976,15 @@ var require_plugin = __commonJS({
         const channelFolders = /* @__PURE__ */ new Map();
         const uncachedFiles = [];
         for (const file of this.app.vault.getMarkdownFiles()) {
-          const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+          const cache = this.app.metadataCache.getFileCache(file);
+          const frontmatter = cache?.frontmatter;
           if (frontmatter?.blockid != null) {
             index.set(String(frontmatter.blockid), file);
           }
           if (frontmatter?.channel && file.parent?.path) {
             this.trackChannelFolderCandidate(channelFolders, frontmatter.channel, file.parent.path);
           }
-          if (frontmatter?.blockid == null || !frontmatter?.channel) {
+          if (!cache) {
             uncachedFiles.push(file);
           }
         }
@@ -2581,6 +2725,30 @@ var require_plugin = __commonJS({
         const isMediaBlock = this.isDescriptionBlockClass(frontmatter);
         if (blockId) {
           try {
+            const remote = await this.getArenaJson(`/blocks/${blockId}`);
+            if (remoteChangedSinceSync(frontmatter.updated_at, remote?.updated_at)) {
+              const proceed = await new Promise((resolve) => {
+                new ConfirmModal(
+                  this.app,
+                  this.t("notices.remoteBlockChanged", {
+                    id: blockId,
+                    date: String(remote?.updated_at || "").slice(0, 10)
+                  }),
+                  resolve,
+                  { t: this.t }
+                ).open();
+              });
+              if (!proceed) {
+                new Notice(this.t("notices.pushCancelled"));
+                return;
+              }
+            }
+          } catch (error) {
+            if (!this.isArenaNotFoundError(error)) {
+              console.warn("Are.na Bridge: conflict pre-check failed, pushing anyway:", error);
+            }
+          }
+          try {
             const block = await this.arena.updateBlock(blockId, this.buildBlockUpdateFields(frontmatter, publishBody, title));
             this.trackBlockMutation(block, frontmatter.channel || "");
             await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter);
@@ -2702,13 +2870,11 @@ var require_plugin = __commonJS({
         if (!file) return;
         const { frontmatter } = await this.readNoteState(file);
         const blockId = frontmatter.blockid;
-        const channel = String(frontmatter.channel || "").trim();
         if (!blockId) {
           new Notice(this.t("notices.noteMissingBlockId"));
           return;
         }
-        const url = channel && this.settings.username && !this.isNumericChannelIdentifier(channel) ? `https://www.are.na/${this.settings.username}/${channel}/blocks/${blockId}` : `https://www.are.na/block/${blockId}`;
-        window.open(url, "_blank");
+        window.open(`https://www.are.na/block/${blockId}`, "_blank");
       }
       async fetchAndSaveChannel(identifier, options = {}) {
         let channel = options.channel || null;
@@ -2738,7 +2904,7 @@ var require_plugin = __commonJS({
           let failed = 0;
           let page = 1;
           while (true) {
-            const data = await this.getArenaJson(`/channels/${channelIdentifier}/contents`, { page });
+            const data = await this.getArenaJson(`/channels/${channelIdentifier}/contents`, { page, per: ARENA_PAGE_SIZE });
             const blocks = data.data || [];
             for (const block of blocks) {
               if (block.type === "Channel") continue;
@@ -2869,15 +3035,41 @@ ${body}`;
             text.inputEl.type = "password";
             text.inputEl.autocomplete = "off";
             text.inputEl.spellcheck = false;
-          }).setPlaceholder(this.plugin.t("settings.tokenPlaceholder")).setValue(this.plugin.settings.token).onChange(async (value) => {
+          }).setPlaceholder(this.plugin.t("settings.tokenPlaceholder")).setValue(this.plugin.settings.token).onChange((value) => {
             this.plugin.settings.token = value.trim();
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
           })
         );
         new Setting(containerEl).setName(this.plugin.t("settings.usernameName")).setDesc(this.plugin.t("settings.usernameDesc")).addText(
-          (text) => text.setPlaceholder(this.plugin.t("settings.usernamePlaceholder")).setValue(this.plugin.settings.username).onChange(async (value) => {
+          (text) => text.setPlaceholder(this.plugin.t("settings.usernamePlaceholder")).setValue(this.plugin.settings.username).onChange((value) => {
             this.plugin.settings.username = value.trim();
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
+          })
+        );
+        new Setting(containerEl).setName(this.plugin.t("settings.testConnectionName")).setDesc(this.plugin.t("settings.testConnectionDesc")).addButton(
+          (button) => button.setButtonText(this.plugin.t("settings.testConnectionButton")).onClick(async () => {
+            if (!this.plugin.settings.token) {
+              new Notice(this.plugin.t("notices.configureToken"));
+              return;
+            }
+            if (!this.plugin.settings.username) {
+              new Notice(this.plugin.t("notices.usernameMissing"));
+              return;
+            }
+            button.setDisabled(true);
+            try {
+              await this.plugin.saveSettings();
+              const result = await this.plugin.arena.testConnection(this.plugin.settings.username);
+              new Notice(this.plugin.t("notices.connectionOk", {
+                user: result.user?.slug || result.user?.username || this.plugin.settings.username,
+                tier: result.tier || "?",
+                limit: result.limit || "?"
+              }), 8e3);
+            } catch (error) {
+              new Notice(this.plugin.t("notices.connectionFailed", { error: error.message }), 8e3);
+            } finally {
+              button.setDisabled(false);
+            }
           })
         );
         new Setting(containerEl).setName(this.plugin.t("settings.languageName")).setDesc(this.plugin.t("settings.languageDesc")).addDropdown(
@@ -2889,9 +3081,9 @@ ${body}`;
           })
         );
         new Setting(containerEl).setName(this.plugin.t("settings.folderName")).setDesc(this.plugin.t("settings.folderDesc")).addText(
-          (text) => text.setPlaceholder(DEFAULT_FOLDER).setValue(this.plugin.settings.folder).onChange(async (value) => {
+          (text) => text.setPlaceholder(DEFAULT_FOLDER).setValue(this.plugin.settings.folder).onChange((value) => {
             this.plugin.settings.folder = value.trim() || DEFAULT_FOLDER;
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
           })
         );
         new Setting(containerEl).setName(this.plugin.t("settings.askFolderOnDownloadName")).setDesc(this.plugin.t("settings.askFolderOnDownloadDesc")).addToggle(
@@ -2907,15 +3099,15 @@ ${body}`;
           })
         );
         new Setting(containerEl).setName(this.plugin.t("settings.attachmentsFolderName")).setDesc(this.plugin.t("settings.attachmentsFolderDesc")).addText(
-          (text) => text.setPlaceholder("_assets").setValue(this.plugin.settings.attachmentsFolderName || "_assets").onChange(async (value) => {
+          (text) => text.setPlaceholder("_assets").setValue(this.plugin.settings.attachmentsFolderName || "_assets").onChange((value) => {
             this.plugin.settings.attachmentsFolderName = sanitizeFolderName(value.trim()) || "_assets";
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
           })
         );
         new Setting(containerEl).setName(this.plugin.t("settings.publishCodeBlockFilterName")).setDesc(this.plugin.t("settings.publishCodeBlockFilterDesc")).addText(
-          (text) => text.setPlaceholder("dataview, mermaid").setValue(this.plugin.settings.publishCodeBlockFilter || "").onChange(async (value) => {
+          (text) => text.setPlaceholder("dataview, mermaid").setValue(this.plugin.settings.publishCodeBlockFilter || "").onChange((value) => {
             this.plugin.settings.publishCodeBlockFilter = value.split(",").map((part) => normalizeCodeFenceLanguage(part)).filter(Boolean).join(", ");
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
           })
         );
         new Setting(containerEl).setName(this.plugin.t("settings.publishStripCalloutsName")).setDesc(this.plugin.t("settings.publishStripCalloutsDesc")).addToggle(

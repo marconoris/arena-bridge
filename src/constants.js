@@ -5,7 +5,12 @@ const DEFAULT_FOLDER = "arena";
 const SYNC_SKIP_FLAG = "arena_skip_sync";
 const ARENA_PAGE_SIZE = 50;
 const CHANNEL_SELECT_BATCH_SIZE = 12;
-const ARENA_REQUEST_DELAY_MS = 500;
+// Conservative default (Free tier is 120 req/min → 500ms with zero headroom).
+// ArenaClient adapts this from X-RateLimit-Limit after the first response.
+const ARENA_REQUEST_DELAY_MS = 600;
+// Automatic remote batches a channel search may chain before pausing and
+// asking the user to continue (Are.na asks not to paginate in a loop).
+const MAX_AUTO_SEARCH_BATCHES = 3;
 const ARENA_MAX_PAGES_PER_RUN = 10;
 const ARENA_MAX_ASSET_DOWNLOADS_PER_RUN = 20;
 const ARENA_RESPONSE_CACHE_LIMIT = 25;
@@ -78,6 +83,7 @@ const DEFAULT_SETTINGS = {
     totalChannels: null,
     exhausted: false,
   },
+  channelBrowserPer: null,
   responseCache: {},
 };
 
@@ -88,6 +94,7 @@ module.exports = {
   ARENA_PAGE_SIZE,
   CHANNEL_SELECT_BATCH_SIZE,
   ARENA_REQUEST_DELAY_MS,
+  MAX_AUTO_SEARCH_BATCHES,
   ARENA_MAX_PAGES_PER_RUN,
   ARENA_MAX_ASSET_DOWNLOADS_PER_RUN,
   ARENA_RESPONSE_CACHE_LIMIT,

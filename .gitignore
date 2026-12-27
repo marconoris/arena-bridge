@@ -1,3 +1,4 @@
 node_modules/
 data.json
+arena-cache.json
 .DS_Store

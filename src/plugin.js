@@ -7,6 +7,7 @@ const {
   ARENA_FRONTMATTER_KEYS,
   DEFAULT_SETTINGS,
   CHANNEL_SELECT_BATCH_SIZE,
+  ARENA_PAGE_SIZE,
   ARENA_MAX_PAGES_PER_RUN,
   ARENA_MAX_ASSET_DOWNLOADS_PER_RUN,
   ARENA_RESPONSE_CACHE_LIMIT,
@@ -21,6 +22,7 @@ const {
   sanitizeFolderName,
   isSyncSkipped,
   getArenaFrontmatter,
+  remoteChangedSinceSync,
   frontmatterObjectToYaml,
   blockToContent,
   splitNoteContent,
@@ -49,9 +51,18 @@ function getHeaderValue(headers = {}, name) {
 
 class ArenaManagerPlugin extends Plugin {
   async onload() {
-    await this.loadSettings();
     this.cacheDirty = false;
+    this.responseCacheDirty = false;
     this.cacheTouches = {};
+    this.saveSettingsTimer = null;
+    await this.loadSettings();
+    if (this.pendingCacheMigration) {
+      // First load after the cache moved out of data.json: rewrite data.json
+      // without the responseCache payload and seed the dedicated cache file.
+      this.pendingCacheMigration = false;
+      this.responseCacheDirty = true;
+      await this.persistData();
+    }
     this.arena = new ArenaClient(this.settings.token);
     this.addSettingTab(new ArenaSettingsTab(this.app, this));
     this.registerCommands();
@@ -60,6 +71,11 @@ class ArenaManagerPlugin extends Plugin {
   }
 
   onunload() {
+    if (this.saveSettingsTimer) {
+      clearTimeout(this.saveSettingsTimer);
+      this.saveSettingsTimer = null;
+      this.saveSettings().catch((error) => console.error("Are.na Bridge: could not flush settings on unload:", error));
+    }
     console.log(this.t("notices.pluginUnloaded"));
   }
 
@@ -69,7 +85,24 @@ class ArenaManagerPlugin extends Plugin {
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const stored = (await this.loadData()) || {};
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, stored);
+    // The response cache lives in its own file so data.json stays small (it is
+    // rewritten on every settings change and synced by vault sync services).
+    const fileCache = await this.readResponseCacheFile();
+    if (fileCache) {
+      this.settings.responseCache = fileCache;
+    }
+    this.pendingCacheMigration = !fileCache
+      && stored.responseCache
+      && typeof stored.responseCache === "object"
+      && Object.keys(stored.responseCache).length > 0;
+    // Pagination now always sends an explicit `per`. A browser state saved
+    // with a different page size would skip or repeat items — restart it once.
+    if (this.settings.channelBrowserPer !== ARENA_PAGE_SIZE) {
+      this.settings.channelBrowserPer = ARENA_PAGE_SIZE;
+      this.settings.channelBrowser = createChannelBrowserState();
+    }
     if (!SUPPORTED_LANGUAGES.includes(this.settings.language) && this.settings.language !== LANGUAGE_PREFERENCE_AUTO) {
       this.settings.language = LANGUAGE_PREFERENCE_AUTO;
     }
@@ -101,15 +134,63 @@ class ArenaManagerPlugin extends Plugin {
   }
 
   async saveSettings() {
-    await this.saveData(this.settings);
-    this.arena = new ArenaClient(this.settings.token);
-    this.cacheDirty = false;
+    if (this.saveSettingsTimer) {
+      clearTimeout(this.saveSettingsTimer);
+      this.saveSettingsTimer = null;
+    }
+    await this.persistData();
+    // Keep the existing client (and its rate-limit pacing clock) unless the
+    // token actually changed.
+    if (!this.arena || this.arena.token !== this.settings.token) {
+      this.arena = new ArenaClient(this.settings.token);
+    }
     this.applyI18n();
   }
 
+  queueSaveSettings(delayMs = 600) {
+    if (this.saveSettingsTimer) clearTimeout(this.saveSettingsTimer);
+    this.saveSettingsTimer = setTimeout(() => {
+      this.saveSettingsTimer = null;
+      this.saveSettings().catch((error) => console.error("Are.na Bridge: could not save settings:", error));
+    }, delayMs);
+  }
+
   async persistData() {
-    await this.saveData(this.settings);
+    const { responseCache, ...persistable } = this.settings;
+    await this.saveData(persistable);
+    if (this.responseCacheDirty) {
+      await this.writeResponseCacheFile();
+      this.responseCacheDirty = false;
+    }
     this.cacheDirty = false;
+  }
+
+  getResponseCacheFilePath() {
+    return `${this.manifest.dir}/arena-cache.json`;
+  }
+
+  async readResponseCacheFile() {
+    try {
+      const adapter = this.app.vault.adapter;
+      const path = this.getResponseCacheFilePath();
+      if (!(await adapter.exists(path))) return null;
+      const parsed = JSON.parse(await adapter.read(path));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch (error) {
+      console.error("Are.na Bridge: could not read response cache file:", error);
+      return null;
+    }
+  }
+
+  async writeResponseCacheFile() {
+    try {
+      await this.app.vault.adapter.write(
+        this.getResponseCacheFilePath(),
+        JSON.stringify(this.getResponseCache())
+      );
+    } catch (error) {
+      console.error("Are.na Bridge: could not write response cache file:", error);
+    }
   }
 
   getChannelFolderMappings() {
@@ -373,6 +454,7 @@ class ArenaManagerPlugin extends Plugin {
     };
     this.pruneResponseCache();
     this.cacheDirty = true;
+    this.responseCacheDirty = true;
     return response.data;
   }
 
@@ -389,6 +471,7 @@ class ArenaManagerPlugin extends Plugin {
     };
     this.pruneResponseCache();
     this.cacheDirty = true;
+    this.responseCacheDirty = true;
   }
 
   invalidateArenaCache(prefixes = []) {
@@ -404,7 +487,10 @@ class ArenaManagerPlugin extends Plugin {
       changed = true;
     });
 
-    if (changed) this.cacheDirty = true;
+    if (changed) {
+      this.cacheDirty = true;
+      this.responseCacheDirty = true;
+    }
   }
 
   updateChannelsCacheEntry(channel) {
@@ -514,6 +600,7 @@ class ArenaManagerPlugin extends Plugin {
     this.settings.responseCache = {};
     this.cacheTouches = {};
     this.cacheDirty = true;
+    this.responseCacheDirty = true;
     await this.persistData();
   }
 
@@ -550,7 +637,7 @@ class ArenaManagerPlugin extends Plugin {
         const page = state.nextPage;
         const totalLabel = Number.isFinite(state.totalChannels) ? `${channels.length}/${state.totalChannels}` : `${channels.length}`;
         notice.setMessage(this.t("notices.loadingChannelsPage", { page, total: totalLabel }));
-        const data = await this.getArenaJson(`/users/${this.settings.username}/contents`, { page });
+        const data = await this.getArenaJson(`/users/${this.settings.username}/contents`, { page, per: ARENA_PAGE_SIZE });
         state.nextPage = page + 1;
         scannedPages++;
         const items = (data.data || []).filter((item) => item.type === "Channel");
@@ -589,14 +676,18 @@ class ArenaManagerPlugin extends Plugin {
     const channelFolders = new Map();
     const uncachedFiles = [];
     for (const file of this.app.vault.getMarkdownFiles()) {
-      const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      const cache = this.app.metadataCache.getFileCache(file);
+      const frontmatter = cache?.frontmatter;
       if (frontmatter?.blockid != null) {
         index.set(String(frontmatter.blockid), file);
       }
       if (frontmatter?.channel && file.parent?.path) {
         this.trackChannelFolderCandidate(channelFolders, frontmatter.channel, file.parent.path);
       }
-      if (frontmatter?.blockid == null || !frontmatter?.channel) {
+      // Only fall back to reading the raw file when the metadata cache has not
+      // indexed it yet. An indexed file without arena keys is just a normal
+      // note — re-reading every one of those scanned the whole vault.
+      if (!cache) {
         uncachedFiles.push(file);
       }
     }
@@ -1468,6 +1559,33 @@ class ArenaManagerPlugin extends Plugin {
     const { content: publishBody } = this.prepareBodyForArena(body);
     const isMediaBlock = this.isDescriptionBlockClass(frontmatter);
     if (blockId) {
+      // Conflict guard: warn before overwriting a block that changed on Are.na
+      // after this note's last sync. One extra GET (ETag-cached); a 404 here is
+      // ignored so the update below keeps handling the recreate flow.
+      try {
+        const remote = await this.getArenaJson(`/blocks/${blockId}`);
+        if (remoteChangedSinceSync(frontmatter.updated_at, remote?.updated_at)) {
+          const proceed = await new Promise((resolve) => {
+            new ConfirmModal(
+              this.app,
+              this.t("notices.remoteBlockChanged", {
+                id: blockId,
+                date: String(remote?.updated_at || "").slice(0, 10),
+              }),
+              resolve,
+              { t: this.t }
+            ).open();
+          });
+          if (!proceed) {
+            new Notice(this.t("notices.pushCancelled"));
+            return;
+          }
+        }
+      } catch (error) {
+        if (!this.isArenaNotFoundError(error)) {
+          console.warn("Are.na Bridge: conflict pre-check failed, pushing anyway:", error);
+        }
+      }
       try {
         const block = await this.arena.updateBlock(blockId, this.buildBlockUpdateFields(frontmatter, publishBody, title));
         this.trackBlockMutation(block, frontmatter.channel || "");
@@ -1598,15 +1716,13 @@ class ArenaManagerPlugin extends Plugin {
     if (!file) return;
     const { frontmatter } = await this.readNoteState(file);
     const blockId = frontmatter.blockid;
-    const channel = String(frontmatter.channel || "").trim();
     if (!blockId) {
       new Notice(this.t("notices.noteMissingBlockId"));
       return;
     }
-    const url = channel && this.settings.username && !this.isNumericChannelIdentifier(channel)
-      ? `https://www.are.na/${this.settings.username}/${channel}/blocks/${blockId}`
-      : `https://www.are.na/block/${blockId}`;
-    window.open(url, "_blank");
+    // Canonical URL — building /{username}/{channel}/blocks/{id} 404s when the
+    // channel belongs to someone else.
+    window.open(`https://www.are.na/block/${blockId}`, "_blank");
   }
 
   async fetchAndSaveChannel(identifier, options = {}) {
@@ -1638,7 +1754,7 @@ class ArenaManagerPlugin extends Plugin {
       let page = 1;
 
       while (true) {
-        const data = await this.getArenaJson(`/channels/${channelIdentifier}/contents`, { page });
+        const data = await this.getArenaJson(`/channels/${channelIdentifier}/contents`, { page, per: ARENA_PAGE_SIZE });
         const blocks = data.data || [];
 
         for (const block of blocks) {
@@ -1800,9 +1916,9 @@ class ArenaSettingsTab extends PluginSettingTab {
           })
           .setPlaceholder(this.plugin.t("settings.tokenPlaceholder"))
           .setValue(this.plugin.settings.token)
-          .onChange(async (value) => {
+          .onChange((value) => {
             this.plugin.settings.token = value.trim();
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
           })
       );
 
@@ -1813,9 +1929,42 @@ class ArenaSettingsTab extends PluginSettingTab {
         text
           .setPlaceholder(this.plugin.t("settings.usernamePlaceholder"))
           .setValue(this.plugin.settings.username)
-          .onChange(async (value) => {
+          .onChange((value) => {
             this.plugin.settings.username = value.trim();
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName(this.plugin.t("settings.testConnectionName"))
+      .setDesc(this.plugin.t("settings.testConnectionDesc"))
+      .addButton((button) =>
+        button
+          .setButtonText(this.plugin.t("settings.testConnectionButton"))
+          .onClick(async () => {
+            if (!this.plugin.settings.token) {
+              new Notice(this.plugin.t("notices.configureToken"));
+              return;
+            }
+            if (!this.plugin.settings.username) {
+              new Notice(this.plugin.t("notices.usernameMissing"));
+              return;
+            }
+            button.setDisabled(true);
+            try {
+              // Flush any debounced edit so the test uses the token on screen.
+              await this.plugin.saveSettings();
+              const result = await this.plugin.arena.testConnection(this.plugin.settings.username);
+              new Notice(this.plugin.t("notices.connectionOk", {
+                user: result.user?.slug || result.user?.username || this.plugin.settings.username,
+                tier: result.tier || "?",
+                limit: result.limit || "?",
+              }), 8000);
+            } catch (error) {
+              new Notice(this.plugin.t("notices.connectionFailed", { error: error.message }), 8000);
+            } finally {
+              button.setDisabled(false);
+            }
           })
       );
 
@@ -1843,9 +1992,9 @@ class ArenaSettingsTab extends PluginSettingTab {
         text
           .setPlaceholder(DEFAULT_FOLDER)
           .setValue(this.plugin.settings.folder)
-          .onChange(async (value) => {
+          .onChange((value) => {
             this.plugin.settings.folder = value.trim() || DEFAULT_FOLDER;
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
           })
       );
 
@@ -1880,9 +2029,9 @@ class ArenaSettingsTab extends PluginSettingTab {
         text
           .setPlaceholder("_assets")
           .setValue(this.plugin.settings.attachmentsFolderName || "_assets")
-          .onChange(async (value) => {
+          .onChange((value) => {
             this.plugin.settings.attachmentsFolderName = sanitizeFolderName(value.trim()) || "_assets";
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
           })
       );
 
@@ -1893,13 +2042,13 @@ class ArenaSettingsTab extends PluginSettingTab {
         text
           .setPlaceholder("dataview, mermaid")
           .setValue(this.plugin.settings.publishCodeBlockFilter || "")
-          .onChange(async (value) => {
+          .onChange((value) => {
             this.plugin.settings.publishCodeBlockFilter = value
               .split(",")
               .map((part) => normalizeCodeFenceLanguage(part))
               .filter(Boolean)
               .join(", ");
-            await this.plugin.saveSettings();
+            this.plugin.queueSaveSettings();
           })
       );
 

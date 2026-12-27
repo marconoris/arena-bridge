@@ -1,7 +1,7 @@
 "use strict";
 
 const { requestUrl } = require("obsidian");
-const { ARENA_API, ARENA_PAGE_SIZE, ARENA_REQUEST_DELAY_MS } = require("./constants");
+const { ARENA_API, ARENA_REQUEST_DELAY_MS } = require("./constants");
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -30,6 +30,20 @@ class ArenaClient {
     this.base = ARENA_API;
     this.minRequestGapMs = options.minRequestGapMs ?? ARENA_REQUEST_DELAY_MS;
     this.lastRequestAt = 0;
+    this.tier = "";
+    this.rateLimit = null;
+  }
+
+  // Adapt the request gap to the account's real per-minute limit, with 20%
+  // headroom. 304 revalidations count against the quota too, so there is no
+  // free request to be more aggressive with.
+  updatePacing(headers) {
+    const limit = parseInt(getHeaderValue(headers, "X-RateLimit-Limit") || "", 10);
+    if (!Number.isFinite(limit) || limit <= 0) return;
+    this.rateLimit = limit;
+    this.tier = getHeaderValue(headers, "X-RateLimit-Tier") || this.tier;
+    const gap = Math.ceil((60000 / limit) * 1.2);
+    this.minRequestGapMs = Math.min(Math.max(gap, 100), 10000);
   }
 
   headers() {
@@ -69,6 +83,7 @@ class ArenaClient {
         throw: false,
       });
       lastStatus = response.status;
+      this.updatePacing(response.headers);
 
       if (response.status === 429) {
         const waitMs = this.getRetryDelayMs(response.headers, attempt);
@@ -143,20 +158,15 @@ class ArenaClient {
     return result.data;
   }
 
-  async getChannelContentsPage(slug, page = 1, per = ARENA_PAGE_SIZE) {
-    return this.get(`/channels/${slug}/contents`, { page, per });
-  }
-
   async getBlock(id) {
     return this.get(`/blocks/${id}`);
   }
 
-  async getChannel(slug) {
-    return this.get(`/channels/${slug}`);
-  }
-
-  async getUser(username) {
-    return this.get(`/users/${username}`);
+  // Cheap authenticated call used by the settings "test connection" button.
+  // Returns the user plus the tier/limit captured from the response headers.
+  async testConnection(username) {
+    const user = await this.get(`/users/${encodeURIComponent(username)}`);
+    return { user, tier: this.tier || "", limit: this.rateLimit || null };
   }
 
   async pushBlock(channelId, content, title = "") {
@@ -176,10 +186,6 @@ class ArenaClient {
 
   async createChannel(title, visibility = "public") {
     return this.post("/channels", { title, visibility });
-  }
-
-  async getUserContentsPage(username, page = 1, per = ARENA_PAGE_SIZE) {
-    return this.get(`/users/${username}/contents`, { page, per });
   }
 }
 

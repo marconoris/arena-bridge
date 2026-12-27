@@ -55,6 +55,11 @@
   height: 1px;
 }
 
+.arena-bridge-channel-select__continue {
+  display: block;
+  margin: 8px 0 0;
+}
+
 .arena-bridge-channel-select__item {
   margin-bottom: 2px;
   padding: 8px 12px;

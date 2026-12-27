@@ -1,6 +1,7 @@
 "use strict";
 
 const { Modal } = require("obsidian");
+const { MAX_AUTO_SEARCH_BATCHES } = require("./constants");
 
 const MODAL_FALLBACKS = {
   "common.accept": "OK",
@@ -27,6 +28,8 @@ const MODAL_FALLBACKS = {
   "modals.channelSelect.emptyWithMore": "{{message}} Load more channels to keep searching.",
   "modals.channelSelect.searching": "Searching your channels…",
   "modals.channelSelect.searchingProgress": "Searching your channels… {{count}}",
+  "modals.channelSelect.searchPaused": "Search paused to respect Are.na rate limits.",
+  "modals.channelSelect.continueSearch": "Keep searching",
   "modals.createChannel.title": "Create Are.na channel",
   "modals.createChannel.nameLabel": "Channel name",
   "modals.createChannel.namePlaceholder": "My channel",
@@ -198,6 +201,29 @@ class ChannelSelectModal extends Modal {
     let summaryEl = null;
     let observeSentinel = () => {};
     let maybeAutoLoadForSearch = () => {};
+    let autoSearchBatches = 0;
+    let continueButton = null;
+
+    const hideContinueButton = () => {
+      if (!continueButton) return;
+      continueButton.remove();
+      continueButton = null;
+    };
+
+    const showContinueButton = () => {
+      setMessage(this.t("modals.channelSelect.searchPaused"));
+      if (continueButton) return;
+      continueButton = contentEl.createEl("button", {
+        text: this.t("modals.channelSelect.continueSearch"),
+        cls: "arena-bridge-channel-select__continue",
+      });
+      continueButton.onclick = () => {
+        autoSearchBatches = 0;
+        hideContinueButton();
+        setMessage("");
+        maybeAutoLoadForSearch();
+      };
+    };
 
     const setMessage = (message = "") => {
       if (!messageEl) {
@@ -356,6 +382,13 @@ class ChannelSelectModal extends Modal {
       if (filter.length < 2) return;
       if (!this.hasMore || !this.onLoadMore) return;
       if (getFilteredChannels(filter).length > 0) return; // a match is loaded → stop
+      // Cap how many remote batches a single query may chain automatically —
+      // Are.na asks not to paginate in a loop. The user can keep going manually.
+      if (autoSearchBatches >= MAX_AUTO_SEARCH_BATCHES) {
+        showContinueButton();
+        return;
+      }
+      autoSearchBatches++;
       loadNextRemoteBatch();
     };
 
@@ -386,6 +419,8 @@ class ChannelSelectModal extends Modal {
     renderList();
     searchInput.addEventListener("input", () => {
       visibleCount = this.pageSize;
+      autoSearchBatches = 0; // new query → fresh auto-load budget
+      hideContinueButton();
       renderList(searchInput.value); // instant local filter
       // Debounce the remote search so we don't fire a request per keystroke.
       if (this.searchLoadTimer) clearTimeout(this.searchLoadTimer);

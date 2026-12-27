@@ -35,19 +35,34 @@ function isSyncSkipped(frontmatter = {}) {
 }
 
 function getArenaFrontmatter(block, channelSlug = "", existingFrontmatter = {}) {
+  // Keep the note's existing channel when the caller has none, so a plain
+  // "get block by ID" never wipes the channel link from an imported note.
+  const channel = String(channelSlug || existingFrontmatter.channel || "").trim();
   const frontmatter = {
     blockid: block.id,
     class: block.class || block.type || "",
     title: block.title || "",
     user: block.user?.slug || "",
-    channel: channelSlug,
     created_at: formatDate(block.created_at),
-    updated_at: formatDate(block.updated_at),
+    // Full timestamp (not date-only): this is what conflict detection compares
+    // against the remote block's updated_at on push.
+    updated_at: String(block.updated_at || ""),
   };
+  if (channel) frontmatter.channel = channel;
   if (block.source?.title) frontmatter.source_title = block.source.title;
   if (block.source?.url) frontmatter.source_url = block.source.url;
   if (isSyncSkipped(existingFrontmatter)) frontmatter[SYNC_SKIP_FLAG] = true;
   return frontmatter;
+}
+
+// True when the remote block changed after the last local sync. Legacy notes
+// recorded a date-only updated_at — compare those at day granularity.
+function remoteChangedSinceSync(localUpdatedAt, remoteUpdatedAt) {
+  const local = String(localUpdatedAt || "").trim();
+  const remote = String(remoteUpdatedAt || "").trim();
+  if (!local || !remote) return false;
+  if (local.length === 10) return remote.slice(0, 10) !== local;
+  return remote !== local;
 }
 
 function stringifyFrontmatterValue(value) {
@@ -95,7 +110,7 @@ function blockToContent(block, options = {}) {
     if (text) parts.push(text);
   } else if (type === "Link") {
     const sourceUrl = options.sourceUrl || block.source?.url;
-    if (sourceUrl) parts.push(`[${block.source.title || block.title || sourceUrl}](${sourceUrl})`);
+    if (sourceUrl) parts.push(`[${block.source?.title || block.title || sourceUrl}](${sourceUrl})`);
     const description = extractText(block.description, { preferMarkdown: true });
     if (description) parts.push("\n" + description);
   } else if (type === "Image") {
@@ -124,10 +139,12 @@ function blockToContent(block, options = {}) {
 }
 
 function splitNoteContent(noteContent) {
-  const match = noteContent.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  // Accept CRLF line endings: a vault synced from Windows would otherwise hide
+  // its frontmatter, pushing it to Are.na as content and losing it on pull.
+  const match = noteContent.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) return { frontmatterRaw: "", body: noteContent, hasFrontmatter: false };
   return {
-    frontmatterRaw: match[1],
+    frontmatterRaw: match[1].replace(/\r\n/g, "\n"),
     body: match[2].trim(),
     hasFrontmatter: true,
   };
@@ -271,6 +288,7 @@ module.exports = {
   sanitizeFolderName,
   isSyncSkipped,
   getArenaFrontmatter,
+  remoteChangedSinceSync,
   frontmatterObjectToYaml,
   blockToContent,
   splitNoteContent,
