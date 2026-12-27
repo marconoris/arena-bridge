@@ -19,7 +19,7 @@ This plugin was built out of my own need to keep an Obsidian vault and Are.na wo
 
 ## Status
 
-Current version: `1.0.1-beta.4`
+Current version: `1.0.1-beta.5`
 
 On mobile, if the file explorer context menu does not expose plugin items reliably, use the Command Palette actions for the current note and the current note folder as a fallback.
 
@@ -27,7 +27,18 @@ This version uses the Are.na `v3` API with a Personal Access Token.
 
 This project independently continues the original idea behind [`javierarce/arena-manager`](https://github.com/javierarce/arena-manager), released under the MIT license. It is not intended to track that upstream as an active fork.
 
+## Network Use and Privacy
+
+- The plugin needs an Are.na account and a Personal Access Token. It only connects when you run one of its actions.
+- It sends requests to the Are.na API (`api.are.na`) to read and write channels and blocks. A push or folder upload sends the title and text of the notes you chose, without the parts you set to skip on publish.
+- If `Download attachments` is enabled, imports also download images and files from the addresses Are.na returns for them, and save them in your vault.
+- The token is stored unencrypted in `.obsidian/plugins/arena-bridge/data.json`. If you sync, back up or share that folder, the token goes with it.
+- `Open block in Are.na` opens the block in your browser.
+- There is no telemetry, advertising or tracking.
+
 ## Installation
+
+Requires Obsidian 1.4.4 or later.
 
 Installation is currently manual:
 

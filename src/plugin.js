@@ -71,7 +71,6 @@ class ArenaManagerPlugin extends Plugin {
     this.addSettingTab(new ArenaSettingsTab(this.app, this));
     this.registerCommands();
     this.registerFolderMenu();
-    console.log(this.t("notices.pluginLoaded"));
   }
 
   onunload() {
@@ -80,7 +79,6 @@ class ArenaManagerPlugin extends Plugin {
       this.saveSettingsTimer = null;
       this.saveSettings().catch((error) => console.error("Are.na Bridge: could not flush settings on unload:", error));
     }
-    console.log(this.t("notices.pluginUnloaded"));
   }
 
   applyI18n() {
@@ -2110,7 +2108,6 @@ class ArenaSettingsTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: this.plugin.t("settings.title") });
 
     new Setting(containerEl)
       .setName(this.plugin.t("settings.tokenName"))
@@ -2293,7 +2290,7 @@ class ArenaSettingsTab extends PluginSettingTab {
           })
       );
 
-    containerEl.createEl("h3", { text: this.plugin.t("settings.cacheDiagnosticsTitle") });
+    new Setting(containerEl).setName(this.plugin.t("settings.cacheDiagnosticsTitle")).setHeading();
     const diagnostics = this.plugin.getCacheDiagnostics();
     const summary = this.plugin.t("settings.cacheStatusSummary", diagnostics);
 

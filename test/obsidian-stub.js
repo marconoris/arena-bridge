@@ -55,6 +55,7 @@ class Setting {
   constructor(containerEl) { containerEl.settings.push(this); }
   setName(name) { this.name = name; return this; }
   setDesc(description) { this.description = description; return this; }
+  setHeading() { this.isHeading = true; return this; }
   addControl(build) {
     const control = new Proxy({ inputEl: {} }, {
       get: (target, key) => target[key] || ((value) => {

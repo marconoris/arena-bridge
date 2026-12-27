@@ -89,9 +89,7 @@ const TRANSLATIONS = {
       chooseFolderDesc: "Confirm or change where this channel's notes will be saved.",
     },
     notices: {
-      pluginLoaded: "Are.na Bridge v1.0.1-beta.4 loaded.",
       downloadCancelled: "Download cancelled for \"{{title}}\".",
-      pluginUnloaded: "Are.na Bridge unloaded.",
       loadingYourChannels: "Loading your channels…",
       loadingChannelsPage: "Loading channels… page {{page}} · {{total}} found",
       partialChannelsLoaded: "A partial channel batch was loaded. Click \"Load {{count}} more\" to continue.",
@@ -154,7 +152,6 @@ const TRANSLATIONS = {
       allCacheCleared: "All plugin cache has been cleared.",
     },
     settings: {
-      title: "Are.na Bridge",
       tokenName: "Personal Access Token",
       tokenDesc: "Get your token from are.na/settings/oauth. For Push and channel creation, use the `write` scope. Once saved, the token is hidden.",
       tokenPlaceholder: "Your Are.na token",
@@ -281,9 +278,7 @@ const TRANSLATIONS = {
       chooseFolderDesc: "Confirma o cambia dónde se guardarán las notas de este canal.",
     },
     notices: {
-      pluginLoaded: "Are.na Bridge v1.0.1-beta.4 cargado.",
       downloadCancelled: "Descarga cancelada para «{{title}}».",
-      pluginUnloaded: "Are.na Bridge descargado.",
       loadingYourChannels: "Cargando tus canales…",
       loadingChannelsPage: "Cargando canales… pág. {{page}} · {{total}} encontrados",
       partialChannelsLoaded: "Se cargó un tramo parcial de canales. Pulsa \"Cargar {{count}} más\" para seguir.",
@@ -346,7 +341,6 @@ const TRANSLATIONS = {
       allCacheCleared: "Toda la caché del plugin ha sido vaciada.",
     },
     settings: {
-      title: "Are.na Bridge",
       tokenName: "Personal Access Token",
       tokenDesc: "Obtén tu token en are.na/settings/oauth. Para Push y crear canales, usa scope `write`. Una vez guardado, el token queda oculto.",
       tokenPlaceholder: "Tu token de Are.na",

@@ -810,9 +810,7 @@ var require_i18n = __commonJS({
           chooseFolderDesc: "Confirm or change where this channel's notes will be saved."
         },
         notices: {
-          pluginLoaded: "Are.na Bridge v1.0.1-beta.4 loaded.",
           downloadCancelled: 'Download cancelled for "{{title}}".',
-          pluginUnloaded: "Are.na Bridge unloaded.",
           loadingYourChannels: "Loading your channels\u2026",
           loadingChannelsPage: "Loading channels\u2026 page {{page}} \xB7 {{total}} found",
           partialChannelsLoaded: 'A partial channel batch was loaded. Click "Load {{count}} more" to continue.',
@@ -875,7 +873,6 @@ var require_i18n = __commonJS({
           allCacheCleared: "All plugin cache has been cleared."
         },
         settings: {
-          title: "Are.na Bridge",
           tokenName: "Personal Access Token",
           tokenDesc: "Get your token from are.na/settings/oauth. For Push and channel creation, use the `write` scope. Once saved, the token is hidden.",
           tokenPlaceholder: "Your Are.na token",
@@ -1002,9 +999,7 @@ var require_i18n = __commonJS({
           chooseFolderDesc: "Confirma o cambia d\xF3nde se guardar\xE1n las notas de este canal."
         },
         notices: {
-          pluginLoaded: "Are.na Bridge v1.0.1-beta.4 cargado.",
           downloadCancelled: "Descarga cancelada para \xAB{{title}}\xBB.",
-          pluginUnloaded: "Are.na Bridge descargado.",
           loadingYourChannels: "Cargando tus canales\u2026",
           loadingChannelsPage: "Cargando canales\u2026 p\xE1g. {{page}} \xB7 {{total}} encontrados",
           partialChannelsLoaded: 'Se carg\xF3 un tramo parcial de canales. Pulsa "Cargar {{count}} m\xE1s" para seguir.',
@@ -1067,7 +1062,6 @@ var require_i18n = __commonJS({
           allCacheCleared: "Toda la cach\xE9 del plugin ha sido vaciada."
         },
         settings: {
-          title: "Are.na Bridge",
           tokenName: "Personal Access Token",
           tokenDesc: "Obt\xE9n tu token en are.na/settings/oauth. Para Push y crear canales, usa scope `write`. Una vez guardado, el token queda oculto.",
           tokenPlaceholder: "Tu token de Are.na",
@@ -1519,7 +1513,6 @@ var require_plugin = __commonJS({
         this.addSettingTab(new ArenaSettingsTab(this.app, this));
         this.registerCommands();
         this.registerFolderMenu();
-        console.log(this.t("notices.pluginLoaded"));
       }
       onunload() {
         if (this.saveSettingsTimer) {
@@ -1527,7 +1520,6 @@ var require_plugin = __commonJS({
           this.saveSettingsTimer = null;
           this.saveSettings().catch((error) => console.error("Are.na Bridge: could not flush settings on unload:", error));
         }
-        console.log(this.t("notices.pluginUnloaded"));
       }
       applyI18n() {
         this.i18n = createTranslator(this.settings.language || LANGUAGE_PREFERENCE_AUTO);
@@ -3261,7 +3253,6 @@ ${body}`;
       display() {
         const { containerEl } = this;
         containerEl.empty();
-        containerEl.createEl("h2", { text: this.plugin.t("settings.title") });
         new Setting(containerEl).setName(this.plugin.t("settings.tokenName")).setDesc(this.plugin.t("settings.tokenDesc")).addText(
           (text) => text.then(() => {
             text.inputEl.type = "password";
@@ -3360,7 +3351,7 @@ ${body}`;
             await this.plugin.saveSettings();
           })
         );
-        containerEl.createEl("h3", { text: this.plugin.t("settings.cacheDiagnosticsTitle") });
+        new Setting(containerEl).setName(this.plugin.t("settings.cacheDiagnosticsTitle")).setHeading();
         const diagnostics = this.plugin.getCacheDiagnostics();
         const summary = this.plugin.t("settings.cacheStatusSummary", diagnostics);
         new Setting(containerEl).setName(this.plugin.t("settings.cacheStatusName")).setDesc(summary).addButton(
