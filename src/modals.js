@@ -1,6 +1,6 @@
 "use strict";
 
-const { Modal } = require("obsidian");
+const { AbstractInputSuggest, Modal, Setting } = require("obsidian");
 const { MAX_AUTO_SEARCH_BATCHES } = require("./constants");
 
 const MODAL_FALLBACKS = {
@@ -112,6 +112,111 @@ class InputModal extends Modal {
     if (!this.submitted && this.onCancel) {
       this.onCancel();
     }
+  }
+}
+
+function foldText(text) {
+  return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+// Folders whose path contains the query, ignoring case and accents. Folders
+// whose own name starts with it come first, then the shortest paths.
+function filterFolders(paths, query, limit = 20) {
+  const needle = foldText(query).trim();
+  return paths
+    .map((path) => ({ path, text: foldText(path) }))
+    .filter(({ text }) => text.includes(needle))
+    .map((entry) => ({ ...entry, byName: entry.text.split("/").pop().startsWith(needle) ? 0 : 1 }))
+    .sort((a, b) => a.byName - b.byName || a.path.length - b.path.length || a.path.localeCompare(b.path))
+    .slice(0, limit)
+    .map(({ path }) => path);
+}
+
+class FolderSuggest extends AbstractInputSuggest {
+  constructor(app, inputEl, folders) {
+    super(app, inputEl);
+    this.folders = folders;
+  }
+
+  getSuggestions(query) {
+    return filterFolders(this.folders, query);
+  }
+
+  renderSuggestion(path, el) {
+    el.setText(path);
+  }
+
+  selectSuggestion(path) {
+    this.setValue(path);
+    this.close();
+  }
+}
+
+// Asks where to save a channel. Each known folder is one tap away, so on a
+// phone the keyboard only opens to look for another one.
+class FolderModal extends Modal {
+  constructor(app, { title, choices, folders, onDecision, t }) {
+    super(app);
+    this.title = title;
+    this.choices = choices;
+    this.folders = folders;
+    this.onDecision = onDecision;
+    this.t = t;
+    this.resolved = false;
+  }
+
+  resolve(path) {
+    if (this.resolved) return;
+    this.resolved = true;
+    this.onDecision(path);
+  }
+
+  choose(path) {
+    const folder = String(path || "").trim();
+    if (!folder) return;
+    this.resolve(folder);
+    this.close();
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.addClass("arena-bridge-modal");
+    contentEl.createEl("h2", { text: this.title });
+
+    this.choices.forEach((choice, index) => {
+      new Setting(contentEl)
+        .setName(choice.name)
+        .setDesc(choice.path)
+        .addButton((button) => {
+          button.setButtonText(this.t("prompts.saveHere")).onClick(() => this.choose(choice.path));
+          if (index > 0) return;
+          button.setCta();
+          button.buttonEl.focus();
+        });
+    });
+
+    let input = null;
+    new Setting(contentEl)
+      .setName(this.t("prompts.otherFolder"))
+      .setDesc(this.t("prompts.otherFolderDesc"))
+      .setClass("arena-bridge-modal__folder-search")
+      .addText((text) => {
+        input = text.inputEl;
+        text.setPlaceholder(this.t("prompts.chooseFolderPlaceholder"));
+        new FolderSuggest(this.app, input, this.folders);
+        input.addEventListener("keydown", (event) => {
+          // Enter on an open suggestion only fills in the field.
+          if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) this.choose(input.value);
+        });
+      })
+      .addButton((button) => {
+        button.setButtonText(this.t("prompts.saveHere")).onClick(() => this.choose(input.value));
+      });
+  }
+
+  onClose() {
+    this.resolve(null);
+    this.contentEl.empty();
   }
 }
 
@@ -500,6 +605,8 @@ class CreateChannelModal extends Modal {
 }
 
 module.exports = {
+  filterFolders,
+  FolderModal,
   InputModal,
   ConfirmModal,
   ChannelSelectModal,

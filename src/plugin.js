@@ -16,7 +16,7 @@ const {
   ALLOWED_ATTACHMENT_EXTENSIONS,
 } = require("./constants");
 const { ArenaClient } = require("./arena-client");
-const { InputModal, ConfirmModal, ChannelSelectModal, CreateChannelModal } = require("./modals");
+const { FolderModal, InputModal, ConfirmModal, ChannelSelectModal, CreateChannelModal } = require("./modals");
 const { SUPPORTED_LANGUAGES, LANGUAGE_PREFERENCE_AUTO, createTranslator } = require("./i18n");
 const {
   sanitizeFilename,
@@ -340,22 +340,36 @@ class ArenaManagerPlugin extends Plugin {
     return resolved;
   }
 
-  promptForFolder(suggestedPath, channelTitle = "") {
+  // Folders offered before importing a channel, the recommended one first: the
+  // one used last time or, for a new channel, the default. A folder that only
+  // happens to hold notes of the channel is offered, not recommended.
+  getFolderChoices(channelSlug, channelTitle, channelFolders) {
+    const defaultFolder = this.getDefaultChannelFolder(channelSlug, channelTitle);
+    const suggested = this.resolveChannelFolder(channelSlug, channelTitle, channelFolders, { record: false });
+    const recorded = this.getChannelFolderMappings()[channelSlug] || "";
+    const usedBefore = Boolean(recorded) && this.resolveVaultPath(recorded) === suggested;
+
+    const choices = [{ name: this.t("prompts.defaultFolder"), path: defaultFolder }];
+    if (suggested !== defaultFolder && usedBefore) {
+      choices.unshift({ name: this.t("prompts.lastUsedFolder"), path: suggested });
+    } else if (suggested !== defaultFolder) {
+      choices.push({ name: this.t("prompts.folderWithNotes"), path: suggested });
+    }
+    return choices.filter((choice) => !this.isPathExcluded(choice.path));
+  }
+
+  promptForFolder(choices, channelTitle) {
+    const folders = this.app.vault.getAllLoadedFiles()
+      .filter((file) => file instanceof TFolder && file.path !== "/" && !this.isPathExcluded(file.path))
+      .map((folder) => folder.path);
     return new Promise((resolve) => {
-      new InputModal(
-        this.app,
-        this.t("prompts.chooseFolderTitle", { title: channelTitle || suggestedPath }),
-        this.t("prompts.chooseFolderPlaceholder"),
-        (value) => resolve(normalizePath(value)),
-        {
-          submitText: this.t("common.accept"),
-          cancelText: this.t("common.cancel"),
-          defaultValue: suggestedPath,
-          description: this.t("prompts.chooseFolderDesc"),
-          showCancel: true,
-          onCancel: () => resolve(null),
-        }
-      ).open();
+      new FolderModal(this.app, {
+        title: this.t("prompts.chooseFolderTitle", { title: channelTitle }),
+        choices,
+        folders,
+        onDecision: resolve,
+        t: this.t,
+      }).open();
     });
   }
 
@@ -1724,9 +1738,6 @@ class ArenaManagerPlugin extends Plugin {
       }
       await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter, hashBody(newBody));
       await this.renameToBlockTitle(file, block, frontmatter.title);
-      if (frontmatter.channel && file.parent?.path) {
-        this.recordChannelFolder(frontmatter.channel, file.parent.path);
-      }
       new Notice(this.t("notices.noteUpdatedFromBlock", { id: blockId }));
       this.showBlockedAssetsNotice(transferState);
     } catch (error) {
@@ -1789,9 +1800,6 @@ class ArenaManagerPlugin extends Plugin {
           this.getPushedBodyHash(file, frontmatter, publishBody, block)
         );
         await this.renameToBlockTitle(file, block, previousTitle);
-        if (frontmatter.channel && file.parent?.path) {
-          this.recordChannelFolder(frontmatter.channel, file.parent.path);
-        }
         await this.persistData();
         new Notice(this.t("notices.blockUpdated", { id: blockId }));
       } catch (error) {
@@ -1872,7 +1880,6 @@ class ArenaManagerPlugin extends Plugin {
       const block = await this.arena.pushBlock(channelRef, body, title);
       this.trackBlockMutation(block, channelSlug);
       await this.mergeArenaFrontmatter(file, block, channelSlug, frontmatter, hashBody(body));
-      if (file.parent?.path) this.recordChannelFolder(channelSlug, file.parent.path);
       await this.persistData();
       new Notice(this.t("notices.notePublished", { channel: channelSlug, id: block.id }));
     } catch (error) {
@@ -1943,7 +1950,8 @@ class ArenaManagerPlugin extends Plugin {
       const { blockIndex, channelFolders } = await this.buildVaultIndexes();
       let folder = this.resolveChannelFolder(channelIdentifier, channelTitle, channelFolders, { record: false });
       if (this.settings.askFolderOnDownload) {
-        const chosen = await this.promptForFolder(folder, channelTitle);
+        const choices = this.getFolderChoices(channelIdentifier, channelTitle, channelFolders);
+        const chosen = await this.promptForFolder(choices, channelTitle);
         if (!chosen) {
           new Notice(this.t("notices.downloadCancelled", { title: channelTitle }));
           return;

@@ -93,6 +93,7 @@ const obsidianStub = {
       this.containerEl = { settings: [], empty() { this.settings.length = 0; }, createEl() {} };
     }
   },
+  AbstractInputSuggest: class {},
   Setting,
   Modal,
   Notice,

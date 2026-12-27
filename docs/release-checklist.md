@@ -21,4 +21,4 @@ Checklist for preparing `Are.na Bridge` for a public launch in the Obsidian comm
 
 - [ ] Run a short beta through BRAT before submission so external users can catch real vault/API edge cases.
 - [ ] Complete the mobile beta exit criteria in [`docs/mobile-acceptance-checklist.md`](./mobile-acceptance-checklist.md) before removing the beta label.
-- [x] Decide whether `versions.json` is needed. Not for now: it would point older Obsidian versions to an earlier plugin release, and none of them works below 1.4.4.
+- [x] Decide whether `versions.json` is needed. Not for now: it would point older Obsidian versions to an earlier plugin release, and none of them works below 1.4.4, and the folder search needs 1.4.10.

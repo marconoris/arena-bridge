@@ -90,6 +90,14 @@
     font-size: 16px;
   }
 
+  .arena-bridge-modal__folder-search .setting-item-control {
+    flex-wrap: wrap;
+  }
+
+  .arena-bridge-modal__folder-search input {
+    flex: 1 0 100%;
+  }
+
   .arena-bridge-modal__actions,
   .arena-bridge-channel-select__actions {
     flex-direction: column;

@@ -564,8 +564,8 @@ test("a folder typed or recorded with other capitals uses the existing folder", 
       channelFolders: { canal: "Docs/are.na/canal" },
     },
     onModal: (modal) => {
-      assert.equal(modal.defaultValue, "Docs/Are.na/Canal");
-      modal.onSubmit("docs/ARE.NA/canal");
+      assert.deepEqual(modal.choices.map((choice) => choice.path), ["Docs/Are.na/Canal"]);
+      modal.choose("docs/ARE.NA/canal");
     },
   });
   assert.equal(await env.plugin.getFolderLinkedChannelSlug(env.file("Docs/Are.na/Canal")), "canal");
@@ -628,4 +628,76 @@ test("an import that fails halfway does not change the channel folder", async ()
   await env.plugin.fetchAndSaveChannel("otro");
   assert.ok(has(env.notices(), /sin red/));
   assert.deepEqual(env.plugin.settings.channelFolders, { otro: "arena/Otro" });
+});
+
+// ---------------------------------------------------------------- 8. Choosing a folder
+
+const channelNotes = (folder, ...ids) => Object.fromEntries(
+  ids.map((id) => [`${folder}/${id}.md`, note({ blockid: id, channel: "canal" }, "x")])
+);
+
+async function offeredFolders(options) {
+  let choices = null;
+  const env = await createPlugin({
+    ...options,
+    settings: { askFolderOnDownload: true, ...options.settings },
+    onModal: (modal) => {
+      choices = modal.choices.map(({ name, path }) => `${name}: ${path}`);
+      modal.resolve(null);
+    },
+  });
+  await env.plugin.fetchAndSaveChannel("canal");
+  return { env, choices };
+}
+
+test("a new channel offers the default folder first, then the one with its notes", async () => {
+  const { env, choices } = await offeredFolders({ notes: channelNotes("Clippings", 7) });
+  assert.deepEqual(choices, ["Carpeta por defecto: arena/Canal", "Carpeta con notas de este canal: Clippings"]);
+  assert.ok(has(env.notices(), /cancelad/i));
+  assert.deepEqual(env.plugin.settings.channelFolders, {});
+});
+
+test("a known channel offers the last used folder first", async () => {
+  const { choices } = await offeredFolders({ settings: { channelFolders: { canal: "Notas/Canal" } } });
+  assert.deepEqual(choices, ["Última carpeta usada: Notas/Canal", "Carpeta por defecto: arena/Canal"]);
+});
+
+test("excluded folders are not offered, and equal ones are offered once", async () => {
+  const excluded = await offeredFolders({
+    notes: { "Libellus/x.md": "x", "Notas/y.md": "y" },
+    settings: { folder: "Libellus", excludedFolders: ["Libellus"], channelFolders: { canal: "Notas" } },
+  });
+  assert.deepEqual(excluded.choices, ["Última carpeta usada: Notas"]);
+  const same = await offeredFolders({ settings: { channelFolders: { canal: "arena/Canal" } } });
+  assert.deepEqual(same.choices, ["Carpeta por defecto: arena/Canal"]);
+});
+
+test("the folder search ignores case and accents and hides excluded folders", async () => {
+  const { filterFolders } = require("../src/modals");
+  const paths = ["Docs/Are.na/⊡ Jean-François Millet", "Arte/Cartografía", "Arte", "Docs/Are.na", "Cartas"];
+  assert.deepEqual(filterFolders(paths, "francois"), ["Docs/Are.na/⊡ Jean-François Millet"]);
+  assert.deepEqual(filterFolders(paths, "cart"), ["Cartas", "Arte/Cartografía"]);
+  assert.deepEqual(filterFolders(paths, "ARE.NA"), ["Docs/Are.na", "Docs/Are.na/⊡ Jean-François Millet"]);
+  assert.equal(filterFolders(paths, "", 2).length, 2);
+
+  let folders = null;
+  const env = await createPlugin({
+    notes: { "Libellus/_posts/x.md": "x", "Notas/y.md": "y" },
+    settings: { askFolderOnDownload: true, excludedFolders: ["Libellus"] },
+    onModal: (modal) => { folders = modal.folders; modal.choose("Notas"); },
+  });
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(folders, ["Notas"]);
+  assert.equal(env.plugin.settings.channelFolders.canal, "Notas");
+});
+
+test("syncing a single note does not change the folder of its channel", async () => {
+  const env = await createPlugin({
+    notes: { "Clippings/uno.md": note({ blockid: 1, channel: "canal", title: "uno" }, "Uno") },
+    blocks: [textBlock(1, "Uno", { title: "uno" })],
+    settings: { channelFolders: { canal: "arena/Canal" } },
+  });
+  await env.plugin.cmdPullBlock(env.file("Clippings/uno.md"));
+  await env.plugin.cmdPushNote(env.file("Clippings/uno.md"));
+  assert.deepEqual(env.plugin.settings.channelFolders, { canal: "arena/Canal" });
 });

@@ -283,7 +283,7 @@ var require_arena_client = __commonJS({
 var require_modals = __commonJS({
   "src/modals.js"(exports2, module2) {
     "use strict";
-    var { Modal } = require("obsidian");
+    var { AbstractInputSuggest, Modal, Setting } = require("obsidian");
     var { MAX_AUTO_SEARCH_BATCHES } = require_constants();
     var MODAL_FALLBACKS = {
       "common.accept": "OK",
@@ -389,6 +389,79 @@ var require_modals = __commonJS({
         if (!this.submitted && this.onCancel) {
           this.onCancel();
         }
+      }
+    };
+    function foldText(text) {
+      return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    }
+    function filterFolders(paths, query, limit = 20) {
+      const needle = foldText(query).trim();
+      return paths.map((path) => ({ path, text: foldText(path) })).filter(({ text }) => text.includes(needle)).map((entry) => ({ ...entry, byName: entry.text.split("/").pop().startsWith(needle) ? 0 : 1 })).sort((a, b) => a.byName - b.byName || a.path.length - b.path.length || a.path.localeCompare(b.path)).slice(0, limit).map(({ path }) => path);
+    }
+    var FolderSuggest = class extends AbstractInputSuggest {
+      constructor(app, inputEl, folders) {
+        super(app, inputEl);
+        this.folders = folders;
+      }
+      getSuggestions(query) {
+        return filterFolders(this.folders, query);
+      }
+      renderSuggestion(path, el) {
+        el.setText(path);
+      }
+      selectSuggestion(path) {
+        this.setValue(path);
+        this.close();
+      }
+    };
+    var FolderModal = class extends Modal {
+      constructor(app, { title, choices, folders, onDecision, t }) {
+        super(app);
+        this.title = title;
+        this.choices = choices;
+        this.folders = folders;
+        this.onDecision = onDecision;
+        this.t = t;
+        this.resolved = false;
+      }
+      resolve(path) {
+        if (this.resolved) return;
+        this.resolved = true;
+        this.onDecision(path);
+      }
+      choose(path) {
+        const folder = String(path || "").trim();
+        if (!folder) return;
+        this.resolve(folder);
+        this.close();
+      }
+      onOpen() {
+        const { contentEl } = this;
+        contentEl.addClass("arena-bridge-modal");
+        contentEl.createEl("h2", { text: this.title });
+        this.choices.forEach((choice, index) => {
+          new Setting(contentEl).setName(choice.name).setDesc(choice.path).addButton((button) => {
+            button.setButtonText(this.t("prompts.saveHere")).onClick(() => this.choose(choice.path));
+            if (index > 0) return;
+            button.setCta();
+            button.buttonEl.focus();
+          });
+        });
+        let input = null;
+        new Setting(contentEl).setName(this.t("prompts.otherFolder")).setDesc(this.t("prompts.otherFolderDesc")).setClass("arena-bridge-modal__folder-search").addText((text) => {
+          input = text.inputEl;
+          text.setPlaceholder(this.t("prompts.chooseFolderPlaceholder"));
+          new FolderSuggest(this.app, input, this.folders);
+          input.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) this.choose(input.value);
+          });
+        }).addButton((button) => {
+          button.setButtonText(this.t("prompts.saveHere")).onClick(() => this.choose(input.value));
+        });
+      }
+      onClose() {
+        this.resolve(null);
+        this.contentEl.empty();
       }
     };
     var ConfirmModal = class extends Modal {
@@ -710,6 +783,8 @@ var require_modals = __commonJS({
       }
     };
     module2.exports = {
+      filterFolders,
+      FolderModal,
       InputModal,
       ConfirmModal,
       ChannelSelectModal,
@@ -806,8 +881,13 @@ var require_i18n = __commonJS({
           selectDestinationChannel: "Select the destination channel",
           manualSlugInput: "Enter slug manually",
           chooseFolderTitle: 'Destination folder for "{{title}}"',
-          chooseFolderPlaceholder: "vault folder path",
-          chooseFolderDesc: "Confirm or change where this channel's notes will be saved."
+          chooseFolderPlaceholder: "Name or path",
+          defaultFolder: "Default folder",
+          lastUsedFolder: "Last used folder",
+          folderWithNotes: "Folder with notes from this channel",
+          otherFolder: "Another folder",
+          otherFolderDesc: "Type to search. It will be created if it does not exist.",
+          saveHere: "Save here"
         },
         notices: {
           downloadCancelled: 'Download cancelled for "{{title}}".',
@@ -902,7 +982,7 @@ var require_i18n = __commonJS({
           publishStripCalloutsName: "Skip callouts on publish",
           publishStripCalloutsDesc: "Remove Obsidian callout blocks like `> [!note]` before sending Markdown to Are.na.",
           askFolderOnDownloadName: "Ask for folder when downloading a channel",
-          askFolderOnDownloadDesc: "Show a confirmation prompt with a suggested folder before importing a channel. Disable to use the suggested folder automatically.",
+          askFolderOnDownloadDesc: "Choose the folder each time you import a channel. If disabled, notes go where most of the channel's notes are; if there are none, to the last used folder or the default one.",
           cacheDiagnosticsTitle: "Cache diagnostics",
           cacheStatusName: "Cache status",
           cacheStatusSummary: "{{total}} API responses \xB7 {{users}} user \xB7 {{channels}} channels \xB7 {{blocks}} blocks \xB7 {{other}} other endpoints \xB7 {{localChannels}} channels in local list",
@@ -995,8 +1075,13 @@ var require_i18n = __commonJS({
           selectDestinationChannel: "Selecciona el canal destino",
           manualSlugInput: "Introducir slug manual",
           chooseFolderTitle: "Carpeta destino para \xAB{{title}}\xBB",
-          chooseFolderPlaceholder: "ruta de carpeta del vault",
-          chooseFolderDesc: "Confirma o cambia d\xF3nde se guardar\xE1n las notas de este canal."
+          chooseFolderPlaceholder: "Nombre o ruta",
+          defaultFolder: "Carpeta por defecto",
+          lastUsedFolder: "\xDAltima carpeta usada",
+          folderWithNotes: "Carpeta con notas de este canal",
+          otherFolder: "Otra carpeta",
+          otherFolderDesc: "Escribe para buscarla. Si no existe, se crear\xE1.",
+          saveHere: "Guardar aqu\xED"
         },
         notices: {
           downloadCancelled: "Descarga cancelada para \xAB{{title}}\xBB.",
@@ -1091,7 +1176,7 @@ var require_i18n = __commonJS({
           publishStripCalloutsName: "Omitir callouts al publicar",
           publishStripCalloutsDesc: "Elimina bloques callout de Obsidian como `> [!note]` antes de enviar el Markdown a Are.na.",
           askFolderOnDownloadName: "Preguntar carpeta al descargar un canal",
-          askFolderOnDownloadDesc: "Muestra una confirmaci\xF3n con la carpeta sugerida antes de importar un canal. Desact\xEDvalo para usar la sugerida sin preguntar.",
+          askFolderOnDownloadDesc: "Elige la carpeta cada vez que importas un canal. Si lo desactivas, se guarda donde est\xE9n la mayor\xEDa de sus notas; si no hay, en la \xFAltima carpeta usada o en la carpeta por defecto.",
           cacheDiagnosticsTitle: "Diagn\xF3stico de cach\xE9",
           cacheStatusName: "Estado de la cach\xE9",
           cacheStatusSummary: "{{total}} respuestas API \xB7 {{users}} de usuario \xB7 {{channels}} de canales \xB7 {{blocks}} de bloques \xB7 {{other}} de otros endpoints \xB7 {{localChannels}} canales en lista local",
@@ -1463,7 +1548,7 @@ var require_plugin = __commonJS({
       ALLOWED_ATTACHMENT_EXTENSIONS
     } = require_constants();
     var { ArenaClient } = require_arena_client();
-    var { InputModal, ConfirmModal, ChannelSelectModal, CreateChannelModal } = require_modals();
+    var { FolderModal, InputModal, ConfirmModal, ChannelSelectModal, CreateChannelModal } = require_modals();
     var { SUPPORTED_LANGUAGES, LANGUAGE_PREFERENCE_AUTO, createTranslator } = require_i18n();
     var {
       sanitizeFilename,
@@ -1730,22 +1815,32 @@ var require_plugin = __commonJS({
         }
         return resolved;
       }
-      promptForFolder(suggestedPath, channelTitle = "") {
+      // Folders offered before importing a channel, the recommended one first: the
+      // one used last time or, for a new channel, the default. A folder that only
+      // happens to hold notes of the channel is offered, not recommended.
+      getFolderChoices(channelSlug, channelTitle, channelFolders) {
+        const defaultFolder = this.getDefaultChannelFolder(channelSlug, channelTitle);
+        const suggested = this.resolveChannelFolder(channelSlug, channelTitle, channelFolders, { record: false });
+        const recorded = this.getChannelFolderMappings()[channelSlug] || "";
+        const usedBefore = Boolean(recorded) && this.resolveVaultPath(recorded) === suggested;
+        const choices = [{ name: this.t("prompts.defaultFolder"), path: defaultFolder }];
+        if (suggested !== defaultFolder && usedBefore) {
+          choices.unshift({ name: this.t("prompts.lastUsedFolder"), path: suggested });
+        } else if (suggested !== defaultFolder) {
+          choices.push({ name: this.t("prompts.folderWithNotes"), path: suggested });
+        }
+        return choices.filter((choice) => !this.isPathExcluded(choice.path));
+      }
+      promptForFolder(choices, channelTitle) {
+        const folders = this.app.vault.getAllLoadedFiles().filter((file) => file instanceof TFolder && file.path !== "/" && !this.isPathExcluded(file.path)).map((folder) => folder.path);
         return new Promise((resolve) => {
-          new InputModal(
-            this.app,
-            this.t("prompts.chooseFolderTitle", { title: channelTitle || suggestedPath }),
-            this.t("prompts.chooseFolderPlaceholder"),
-            (value) => resolve(normalizePath(value)),
-            {
-              submitText: this.t("common.accept"),
-              cancelText: this.t("common.cancel"),
-              defaultValue: suggestedPath,
-              description: this.t("prompts.chooseFolderDesc"),
-              showCancel: true,
-              onCancel: () => resolve(null)
-            }
-          ).open();
+          new FolderModal(this.app, {
+            title: this.t("prompts.chooseFolderTitle", { title: channelTitle }),
+            choices,
+            folders,
+            onDecision: resolve,
+            t: this.t
+          }).open();
         });
       }
       getChannelIdentifier(channel, fallback = "") {
@@ -2905,9 +3000,6 @@ var require_plugin = __commonJS({
           }
           await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter, hashBody(newBody));
           await this.renameToBlockTitle(file, block, frontmatter.title);
-          if (frontmatter.channel && file.parent?.path) {
-            this.recordChannelFolder(frontmatter.channel, file.parent.path);
-          }
           new Notice(this.t("notices.noteUpdatedFromBlock", { id: blockId }));
           this.showBlockedAssetsNotice(transferState);
         } catch (error) {
@@ -2966,9 +3058,6 @@ var require_plugin = __commonJS({
               this.getPushedBodyHash(file, frontmatter, publishBody, block)
             );
             await this.renameToBlockTitle(file, block, previousTitle);
-            if (frontmatter.channel && file.parent?.path) {
-              this.recordChannelFolder(frontmatter.channel, file.parent.path);
-            }
             await this.persistData();
             new Notice(this.t("notices.blockUpdated", { id: blockId }));
           } catch (error) {
@@ -3043,7 +3132,6 @@ var require_plugin = __commonJS({
           const block = await this.arena.pushBlock(channelRef, body, title);
           this.trackBlockMutation(block, channelSlug);
           await this.mergeArenaFrontmatter(file, block, channelSlug, frontmatter, hashBody(body));
-          if (file.parent?.path) this.recordChannelFolder(channelSlug, file.parent.path);
           await this.persistData();
           new Notice(this.t("notices.notePublished", { channel: channelSlug, id: block.id }));
         } catch (error) {
@@ -3109,7 +3197,8 @@ var require_plugin = __commonJS({
           const { blockIndex, channelFolders } = await this.buildVaultIndexes();
           let folder = this.resolveChannelFolder(channelIdentifier, channelTitle, channelFolders, { record: false });
           if (this.settings.askFolderOnDownload) {
-            const chosen = await this.promptForFolder(folder, channelTitle);
+            const choices = this.getFolderChoices(channelIdentifier, channelTitle, channelFolders);
+            const chosen = await this.promptForFolder(choices, channelTitle);
             if (!chosen) {
               new Notice(this.t("notices.downloadCancelled", { title: channelTitle }));
               return;

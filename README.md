@@ -19,7 +19,7 @@ This plugin was built out of my own need to keep an Obsidian vault and Are.na wo
 
 ## Status
 
-Current version: `1.0.1-beta.6`
+Current version: `1.0.1-beta.7`
 
 On mobile, if the file explorer context menu does not expose plugin items reliably, use the Command Palette actions for the current note and the current note folder as a fallback.
 
@@ -38,7 +38,7 @@ This project independently continues the original idea behind [`javierarce/arena
 
 ## Installation
 
-Requires Obsidian 1.4.4 or later.
+Requires Obsidian 1.4.10 or later.
 
 Installation is currently manual:
 
@@ -57,7 +57,8 @@ Configure the plugin in Obsidian settings:
 - `Username (slug)`: your Are.na username, for example `marco-noris`.
 - `Folder`: base vault folder where imported blocks will be stored. Default: `arena`.
 - `Excluded folders`: vault folders the plugin must never touch, one path per line, subfolders included. Case is ignored, and the setting warns about paths that do not exist. See [Excluded Folders](#excluded-folders).
-- The plugin remembers the last resolved folder for each Are.na channel and reuses it on later syncs.
+- `Ask for folder when downloading a channel`: on by default. See [Get Blocks From a Channel](#get-blocks-from-a-channel).
+- The plugin remembers the folder of each channel you import or upload, and offers it again on later syncs. Pushing or pulling a single note does not change it.
 - `Download attachments`: when enabled, only allowed attachment types are downloaded into the vault. Unsupported or ambiguous types stay linked remotely.
 - `Attachments folder`: local subfolder name for downloaded files. Default: `_assets`.
 - `Skip code block languages on publish`: comma-separated list of fenced code block languages to strip before sending Markdown to Are.na. Example: `dataview, mermaid`.
@@ -81,6 +82,12 @@ Accepts either a channel slug or a full channel URL, for example:
 my-channel
 https://www.are.na/marco-noris/my-channel
 ```
+
+Before importing, the plugin asks where to save the notes. You can choose:
+
+- the default folder, `{configured-folder}/{channel}`
+- the last folder used for that channel or, if most of its notes are somewhere else, that folder
+- any other folder: type part of its name to search, or a new path to create it
 
 The plugin imports the first page and asks for confirmation before loading more pages.
 
