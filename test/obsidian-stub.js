@@ -1,7 +1,8 @@
 "use strict";
 
 // In-memory stand-ins for the Obsidian API and the Are.na API. Nothing here
-// touches the network, data.json or real vault notes.
+// touches the network, data.json or real vault notes. Paths are case-sensitive,
+// as on a phone.
 
 const Module = require("module");
 const path = require("path");
@@ -153,6 +154,7 @@ class FakeVault {
     this.contents.set(notePath, content);
     return file;
   }
+  getRoot() { return this.items.get("/"); }
   getAllLoadedFiles() { return [...this.items.values()]; }
   getMarkdownFiles() { return this.getAllLoadedFiles().filter((item) => item instanceof TFile && item.extension === "md"); }
   getAbstractFileByPath(itemPath) { return this.items.get(itemPath) || null; }

@@ -19,7 +19,7 @@ This plugin was built out of my own need to keep an Obsidian vault and Are.na wo
 
 ## Status
 
-Current version: `1.0.1-beta.5`
+Current version: `1.0.1-beta.6`
 
 On mobile, if the file explorer context menu does not expose plugin items reliably, use the Command Palette actions for the current note and the current note folder as a fallback.
 
@@ -152,6 +152,8 @@ Important details:
 - `blockid` is the reference used for future pull and push operations.
 - Existing notes are matched by `blockid`, not by filename.
 - When a block has a new title, the next import, pull or push also renames the note, as long as the file is still named after the block (its previous title or the generic `Block 12345`). A name you chose yourself is kept.
+- Folder names ignore capitals: if the vault has `Docs/Are.na` and the setting says `Docs/are.na`, the existing folder is used.
+- A block can be in several channels, but there is only one note per block. The note keeps the channel of the folder it lives in: importing another channel updates its text and leaves its `channel` alone.
 - If you move imported channel notes to another folder inside the vault, future channel syncs will prefer that new location.
 - Non-Are.na frontmatter keys are preserved.
 - If a note has `arena_skip_sync: true`, it is excluded from pull, push, and folder upload operations.

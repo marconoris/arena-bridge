@@ -533,3 +533,99 @@ test("a locally edited note keeps its name until it is synced", async () => {
   await env.plugin.fetchAndSaveChannel("canal");
   assert.deepEqual(names(env), ["Viejo.md"]);
 });
+
+// ---------------------------------------------------------------- 7. Folders and channels
+
+const folders = (env) => env.vault.getAllLoadedFiles().filter((item) => item.children).map((item) => item.path).sort();
+const files = (env) => env.vault.getAllLoadedFiles().filter((item) => !item.children).map((item) => item.path).sort();
+
+test("a base folder written with other capitals uses the existing folder", async () => {
+  const env = await createPlugin({
+    notes: { "Docs/Are.na/indice.md": "x" },
+    blocks: [textBlock(1, "Uno")],
+    settings: { folder: "docs/are.na" },
+  });
+  await env.plugin.fetchAndSaveChannel("canal");
+  await env.plugin.saveBlock(textBlock(2, "Dos"), "");
+
+  assert.deepEqual(folders(env), ["/", "Docs", "Docs/Are.na", "Docs/Are.na/Canal"]);
+  assert.deepEqual(files(env), ["Docs/Are.na/Bloque 2.md", "Docs/Are.na/Canal/Bloque 1.md", "Docs/Are.na/indice.md"]);
+  assert.equal(env.plugin.settings.channelFolders.canal, "Docs/Are.na/Canal");
+});
+
+test("a folder typed or recorded with other capitals uses the existing folder", async () => {
+  const env = await createPlugin({
+    notes: { "Docs/Are.na/Canal/files/foto.jpg": "x" },
+    blocks: [{ ...textBlock(1, ""), type: "Image", image: { src: "https://cdn.example/a.jpg" } }],
+    settings: {
+      askFolderOnDownload: true,
+      downloadAttachments: true,
+      attachmentsFolderName: "Files",
+      channelFolders: { canal: "Docs/are.na/canal" },
+    },
+    onModal: (modal) => {
+      assert.equal(modal.defaultValue, "Docs/Are.na/Canal");
+      modal.onSubmit("docs/ARE.NA/canal");
+    },
+  });
+  assert.equal(await env.plugin.getFolderLinkedChannelSlug(env.file("Docs/Are.na/Canal")), "canal");
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.deepEqual(folders(env), ["/", "Docs", "Docs/Are.na", "Docs/Are.na/Canal", "Docs/Are.na/Canal/files"]);
+});
+
+test("when both spellings exist, the exact one is used", async () => {
+  const env = await createPlugin({ notes: { "Docs/Are.na/a.md": "a", "Docs/are.na/b.md": "b" } });
+  assert.equal(env.plugin.resolveVaultPath("Docs/are.na/Nueva"), "Docs/are.na/Nueva");
+  assert.equal(env.plugin.resolveVaultPath("Docs/Are.na"), "Docs/Are.na");
+  assert.equal(env.plugin.resolveVaultPath("Otra/Nueva"), "Otra/Nueva");
+  assert.equal(env.plugin.resolveVaultPath("/"), "/");
+});
+
+test("a block in two channels keeps the channel of the folder it lives in", async () => {
+  const env = await createPlugin({
+    blocks: [textBlock(1, "Uno")],
+    settings: { channelFolders: { libellus: "arena/Libellus", "notes-on-now": "arena/Notes" } },
+  });
+  await env.plugin.fetchAndSaveChannel("libellus");
+  env.arena.blocks.set("2", textBlock(2, "Dos"));
+  await env.plugin.fetchAndSaveChannel("notes-on-now");
+
+  assert.deepEqual(files(env), ["arena/Libellus/Bloque 1.md", "arena/Notes/Bloque 2.md"]);
+  assert.equal(env.frontmatter("arena/Libellus/Bloque 1.md").channel, "libellus");
+  assert.equal(env.frontmatter("arena/Notes/Bloque 2.md").channel, "notes-on-now");
+  assert.deepEqual(env.plugin.settings.channelFolders, { libellus: "arena/Libellus", "notes-on-now": "arena/Notes" });
+
+  // A note stamped with the other channel by an earlier version is repaired.
+  env.edit("arena/Libellus/Bloque 1.md", "\"libellus\"", "\"notes-on-now\"");
+  env.arena.blocks.delete("2");
+  await env.plugin.fetchAndSaveChannel("libellus");
+  assert.equal(env.frontmatter("arena/Libellus/Bloque 1.md").channel, "libellus");
+});
+
+test("a note without channel gets it on import, wherever it is", async () => {
+  const env = await createPlugin({
+    notes: { "Clippings/nota.md": note({ blockid: 1 }, "Uno") },
+    blocks: [textBlock(1, "Uno")],
+  });
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(env.frontmatter("Clippings/nota.md").channel, "canal");
+});
+
+test("an import that fails halfway does not change the channel folder", async () => {
+  const env = await createPlugin({
+    notes: { "arena/Libellus/uno.md": note({ blockid: 1, channel: "libellus" }, "Uno") },
+    blocks: [textBlock(1, "Uno")],
+    settings: { channelFolders: { otro: "arena/Otro" } },
+  });
+  env.plugin.showBlockedAssetsNotice = () => {};
+  const getJson = env.plugin.getArenaJson.bind(env.plugin);
+  env.plugin.getArenaJson = async (path, params) => {
+    if (params?.page === 2) throw new Error("sin red");
+    const data = await getJson(path, params);
+    return params?.page ? { ...data, meta: { has_more_pages: true } } : data;
+  };
+  env.plugin.confirmNextPageLoad = async () => true;
+  await env.plugin.fetchAndSaveChannel("otro");
+  assert.ok(has(env.notices(), /sin red/));
+  assert.deepEqual(env.plugin.settings.channelFolders, { otro: "arena/Otro" });
+});

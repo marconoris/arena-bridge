@@ -232,6 +232,24 @@ class ArenaManagerPlugin extends Plugin {
     return this.settings.excludedFolders.filter((folder) => !existing.has(folder.toLowerCase()));
   }
 
+  // Returns the path as it is already written in the vault, ignoring case.
+  // Phones tell `Are.na` from `are.na` and computers usually do not: creating a
+  // second folder that only differs in case makes both collide during a sync.
+  resolveVaultPath(path) {
+    const normalized = normalizePath(path || "");
+    if (this.app.vault.getAbstractFileByPath(normalized)) return normalized;
+
+    const fold = (name) => name.normalize("NFC").toLowerCase();
+    let folder = this.app.vault.getRoot();
+    const resolved = normalized.split("/").map((part) => {
+      const folders = (folder?.children || []).filter((child) => child instanceof TFolder);
+      folder = folders.find((child) => child.name === part)
+        || folders.find((child) => fold(child.name) === fold(part));
+      return folder ? folder.name : part;
+    });
+    return resolved.join("/");
+  }
+
   getChannelFolderMappings() {
     if (!this.settings.channelFolders || typeof this.settings.channelFolders !== "object" || Array.isArray(this.settings.channelFolders)) {
       this.settings.channelFolders = {};
@@ -259,7 +277,7 @@ class ArenaManagerPlugin extends Plugin {
     if (!current) return;
 
     const folder = folderPath ? normalizePath(folderPath) : "";
-    if (folder && normalizePath(current) !== folder) return;
+    if (folder && this.resolveVaultPath(current) !== folder) return;
 
     delete channelFolders[slug];
     this.cacheDirty = true;
@@ -267,7 +285,7 @@ class ArenaManagerPlugin extends Plugin {
 
   getDefaultChannelFolder(channelSlug, channelTitle = "") {
     const folderName = sanitizeFolderName(channelTitle) || channelSlug;
-    return normalizePath(`${this.settings.folder}/${folderName}`);
+    return this.resolveVaultPath(`${this.settings.folder}/${folderName}`);
   }
 
   trackChannelFolderCandidate(channelFolders, channelSlug, folderPath) {
@@ -303,11 +321,11 @@ class ArenaManagerPlugin extends Plugin {
 
   resolveChannelFolder(channelSlug, channelTitle = "", channelFolders = null, options = {}) {
     const slug = String(channelSlug || "").trim();
-    if (!slug) return normalizePath(this.settings.folder);
+    if (!slug) return this.resolveVaultPath(this.settings.folder);
 
     // A mapping recorded before its folder was excluded must not be reused.
     const recorded = this.getChannelFolderMappings()[slug] || "";
-    const stored = this.isPathExcluded(recorded) ? "" : recorded;
+    const stored = !recorded || this.isPathExcluded(recorded) ? "" : this.resolveVaultPath(recorded);
     const preferred = this.getPreferredChannelFolder(slug, channelFolders);
     const storedCount = stored && preferred?.counts ? (preferred.counts.get(stored) || 0) : 0;
 
@@ -910,7 +928,7 @@ class ArenaManagerPlugin extends Plugin {
     if (!folderPath) return "";
 
     const mappedSlugs = Object.entries(this.getChannelFolderMappings())
-      .filter(([, path]) => normalizePath(path || "") === folderPath)
+      .filter(([, path]) => path && this.resolveVaultPath(path) === folderPath)
       .map(([slug]) => String(slug || "").trim())
       .filter(Boolean);
     if (mappedSlugs.length === 1) return mappedSlugs[0];
@@ -939,7 +957,7 @@ class ArenaManagerPlugin extends Plugin {
     if (!folderPath) return "";
 
     const mappedSlugs = Object.entries(this.getChannelFolderMappings())
-      .filter(([, path]) => normalizePath(path || "") === folderPath)
+      .filter(([, path]) => path && this.resolveVaultPath(path) === folderPath)
       .map(([slug]) => String(slug || "").trim())
       .filter(Boolean);
     if (mappedSlugs.length === 1) return mappedSlugs[0];
@@ -1026,7 +1044,7 @@ class ArenaManagerPlugin extends Plugin {
 
   getAssetsFolder(targetFolder) {
     const folderName = sanitizeFolderName(this.settings.attachmentsFolderName || "_assets") || "_assets";
-    return normalizePath(`${targetFolder}/${folderName}`);
+    return this.resolveVaultPath(`${targetFolder}/${folderName}`);
   }
 
   getFileExtensionFromUrl(url) {
@@ -1930,7 +1948,7 @@ class ArenaManagerPlugin extends Plugin {
           new Notice(this.t("notices.downloadCancelled", { title: channelTitle }));
           return;
         }
-        folder = chosen;
+        folder = this.resolveVaultPath(chosen);
       }
       if (this.blockExcludedPath(folder)) return;
       await this.ensureFolder(folder);
@@ -2001,7 +2019,7 @@ class ArenaManagerPlugin extends Plugin {
   }
 
   async saveBlock(block, channelSlug, folder = null, blockIndex = null, transferState = null) {
-    const targetFolder = folder || normalizePath(this.settings.folder);
+    const targetFolder = folder || this.resolveVaultPath(this.settings.folder);
     await this.ensureFolder(targetFolder);
     const noteTitle = sanitizeFilename(block.title || `${this.t("common.block")} ${block.id}`);
     const index = blockIndex || await this.buildBlockFileIndex();
@@ -2034,11 +2052,13 @@ class ArenaManagerPlugin extends Plugin {
       if (!await this.overwriteNoteBody(existing, raw, body)) {
         return { written: false, reason: "local_changes", file: existing };
       }
-      await this.mergeArenaFrontmatter(existing, block, channelSlug, frontmatter, hashBody(body));
+      // A block can be in several channels. Outside the folder being imported, a
+      // note belongs to another channel and keeps it.
+      const noteChannel = existing.parent?.path === targetFolder
+        ? channelSlug
+        : frontmatter.channel || channelSlug;
+      await this.mergeArenaFrontmatter(existing, block, noteChannel, frontmatter, hashBody(body));
       await this.renameToBlockTitle(existing, block, frontmatter.title);
-      if (channelSlug && existing.parent?.path) {
-        this.recordChannelFolder(channelSlug, existing.parent.path);
-      }
       index.set(blockKey, existing);
       return { written: true, reason: "" };
     }
