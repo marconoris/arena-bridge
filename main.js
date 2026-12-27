@@ -12,6 +12,7 @@ var require_constants = __commonJS({
     var ARENA_API = "https://api.are.na/v3";
     var DEFAULT_FOLDER = "arena";
     var SYNC_SKIP_FLAG = "arena_skip_sync";
+    var SYNCED_HASH_KEY = "arena_synced_hash";
     var ARENA_PAGE_SIZE = 50;
     var CHANNEL_SELECT_BATCH_SIZE = 12;
     var ARENA_REQUEST_DELAY_MS = 600;
@@ -68,13 +69,15 @@ var require_constants = __commonJS({
       "source_title",
       "source_url",
       "created_at",
-      "updated_at"
+      "updated_at",
+      SYNCED_HASH_KEY
     ];
     var DEFAULT_SETTINGS = {
       language: "auto",
       token: "",
       username: "",
       folder: DEFAULT_FOLDER,
+      excludedFolders: [],
       channelFolders: {},
       askFolderOnDownload: true,
       downloadAttachments: false,
@@ -94,6 +97,7 @@ var require_constants = __commonJS({
       ARENA_API,
       DEFAULT_FOLDER,
       SYNC_SKIP_FLAG,
+      SYNCED_HASH_KEY,
       ARENA_PAGE_SIZE,
       CHANNEL_SELECT_BATCH_SIZE,
       ARENA_REQUEST_DELAY_MS,
@@ -835,6 +839,7 @@ var require_i18n = __commonJS({
           uploadingNotesProgress: "Uploading notes\u2026 {{uploaded}}/{{total}}",
           folderUploadSummary: '{{uploaded}} notes uploaded to channel "{{title}}"',
           folderUploadSummarySkipped: '{{uploaded}} notes uploaded to channel "{{title}}" \xB7 {{skipped}} skipped because of {{flag}}',
+          folderUploadRemoteChanged: "{{count}} note(s) not uploaded because their block changed on Are.na after the last sync: {{notes}}. Push or pull them one by one.",
           genericError: "Error: {{error}}",
           noteMarkedSkipped: "This note is marked with {{flag}}: true.",
           noteMissingBlockIdFrontmatter: "This note does not have `blockid` in frontmatter.",
@@ -842,6 +847,10 @@ var require_i18n = __commonJS({
           noteUpdatedFromBlock: "Note updated from block {{id}}",
           blockUpdated: "Block {{id}} updated on Are.na",
           remoteBlockChanged: "Block {{id}} changed on Are.na after this note's last sync ({{date}}). Overwrite the remote version with this note?",
+          localNoteChanged: "This note may have changes that were not sent to Are.na. Replace its content with block {{id}}?",
+          pullCancelled: "Pull cancelled. Use Push to send the local changes to Are.na first.",
+          noteChangedDuringPull: "The note changed while it was being updated, so it was not overwritten. Try again.",
+          excludedFolder: '"{{path}}" is in a folder excluded from Are.na Bridge. Nothing is imported, pulled or pushed there. You can change this in the plugin settings.',
           pushCancelled: "Push cancelled. Use Pull to bring the remote changes into this note first.",
           connectionOk: "Connected as {{user}} \xB7 tier {{tier}} \xB7 {{limit}} requests/min",
           connectionFailed: "Connection failed: {{error}}",
@@ -856,6 +865,8 @@ var require_i18n = __commonJS({
           channelImportSummarySkipped: '"{{title}}": {{saved}} blocks imported \xB7 {{skipped}} skipped because of {{flag}}',
           channelImportProtectedLocalOnlyMarkdown: "{{count}} note(s) were not overwritten to protect local-only Markdown excluded from publishing.",
           blockImportSkippedToProtectLocalOnlyMarkdown: "The note was not overwritten to protect local-only Markdown excluded from publishing.",
+          channelImportProtectedLocalChanges: "{{count}} note(s) not overwritten because they may have changes that were not sent to Are.na: {{notes}}. Push or pull them one by one.",
+          blockImportSkippedLocalChanges: '"{{note}}" was not overwritten because it may have changes that were not sent to Are.na. Use Pull on that note to replace it.',
           channelImportFailedBlocks: "{{count}} block(s) could not be imported and were skipped. See the developer console for details.",
           configureToken: "Configure your Personal Access Token in the plugin settings.",
           languageChanged: "Language updated. Reload the plugin or restart Obsidian to refresh command names.",
@@ -881,6 +892,10 @@ var require_i18n = __commonJS({
           languageSpanish: "Spanish",
           folderName: "Folder",
           folderDesc: "Vault folder where imported blocks will be stored",
+          excludedFoldersName: "Excluded folders",
+          excludedFoldersDesc: "Vault folders the plugin must never touch, one path per line. Subfolders are included. Their notes are not matched on import and cannot be pulled or pushed.",
+          excludedFoldersPlaceholder: "Projects/website",
+          excludedFoldersMissing: "Not found in the vault: {{folders}}.",
           downloadAttachmentsName: "Download attachments",
           downloadAttachmentsDesc: "Automatically download allowed attachments (images, PDF, EPUB, audio, video, and plain text)",
           attachmentsFolderName: "Attachments folder",
@@ -1016,6 +1031,7 @@ var require_i18n = __commonJS({
           uploadingNotesProgress: "Subiendo notas\u2026 {{uploaded}}/{{total}}",
           folderUploadSummary: '{{uploaded}} notas subidas al canal "{{title}}"',
           folderUploadSummarySkipped: '{{uploaded}} notas subidas al canal "{{title}}" \xB7 {{skipped}} omitidas por {{flag}}',
+          folderUploadRemoteChanged: "{{count}} nota(s) sin subir porque su bloque cambi\xF3 en Are.na despu\xE9s de la \xFAltima sincronizaci\xF3n: {{notes}}. Haz Push o Pull de una en una.",
           genericError: "Error: {{error}}",
           noteMarkedSkipped: "Esta nota est\xE1 marcada con {{flag}}: true.",
           noteMissingBlockIdFrontmatter: "Esta nota no tiene `blockid` en el frontmatter.",
@@ -1023,6 +1039,10 @@ var require_i18n = __commonJS({
           noteUpdatedFromBlock: "Nota actualizada desde bloque {{id}}",
           blockUpdated: "Bloque {{id}} actualizado en Are.na",
           remoteBlockChanged: "El bloque {{id}} cambi\xF3 en Are.na despu\xE9s de la \xFAltima sincronizaci\xF3n de esta nota ({{date}}). \xBFSobrescribir la versi\xF3n remota con esta nota?",
+          localNoteChanged: "Esta nota puede tener cambios no enviados a Are.na. \xBFReemplazar su contenido con el bloque {{id}}?",
+          pullCancelled: "Pull cancelado. Usa Push para enviar primero los cambios locales a Are.na.",
+          noteChangedDuringPull: "La nota cambi\xF3 mientras se actualizaba y no se ha sobrescrito. Vuelve a intentarlo.",
+          excludedFolder: "\xAB{{path}}\xBB est\xE1 en una carpeta excluida de Are.na Bridge. Ah\xED no se importa, ni se hace Pull ni Push. Puedes cambiarlo en los ajustes del plugin.",
           pushCancelled: "Push cancelado. Usa Pull para traer primero los cambios remotos a esta nota.",
           connectionOk: "Conectado como {{user}} \xB7 tier {{tier}} \xB7 {{limit}} peticiones/min",
           connectionFailed: "Fallo de conexi\xF3n: {{error}}",
@@ -1037,6 +1057,8 @@ var require_i18n = __commonJS({
           channelImportSummarySkipped: '"{{title}}": {{saved}} bloques importados \xB7 {{skipped}} omitidos por {{flag}}',
           channelImportProtectedLocalOnlyMarkdown: "No se sobrescribieron {{count}} nota(s) para proteger Markdown local excluido de la publicaci\xF3n.",
           blockImportSkippedToProtectLocalOnlyMarkdown: "La nota no se sobrescribi\xF3 para proteger Markdown local excluido de la publicaci\xF3n.",
+          channelImportProtectedLocalChanges: "{{count}} nota(s) sin sobrescribir porque pueden tener cambios no enviados a Are.na: {{notes}}. Haz Push o Pull de una en una.",
+          blockImportSkippedLocalChanges: "\xAB{{note}}\xBB no se ha sobrescrito porque puede tener cambios no enviados a Are.na. Haz Pull en esa nota para reemplazarla.",
           channelImportFailedBlocks: "No se pudieron importar {{count}} bloque(s) y se omitieron. Mira la consola de desarrollador para m\xE1s detalles.",
           configureToken: "Configura tu Personal Access Token en los ajustes del plugin.",
           languageChanged: "Idioma actualizado. Recarga el plugin o reinicia Obsidian para refrescar los nombres de comandos.",
@@ -1062,6 +1084,10 @@ var require_i18n = __commonJS({
           languageSpanish: "Espa\xF1ol",
           folderName: "Carpeta",
           folderDesc: "Carpeta del vault donde se guardar\xE1n los bloques importados",
+          excludedFoldersName: "Carpetas excluidas",
+          excludedFoldersDesc: "Carpetas del vault que el plugin no debe tocar, una ruta por l\xEDnea. Incluye las subcarpetas. Sus notas no se emparejan al importar ni admiten Pull o Push.",
+          excludedFoldersPlaceholder: "Proyectos/web",
+          excludedFoldersMissing: "No existe en el vault: {{folders}}.",
           downloadAttachmentsName: "Descargar adjuntos",
           downloadAttachmentsDesc: "Descarga autom\xE1ticamente adjuntos permitidos (im\xE1genes, PDF, EPUB, audio, v\xEDdeo y texto plano)",
           attachmentsFolderName: "Carpeta de adjuntos",
@@ -1144,7 +1170,7 @@ var require_i18n = __commonJS({
 var require_note_utils = __commonJS({
   "src/note-utils.js"(exports2, module2) {
     "use strict";
-    var { SYNC_SKIP_FLAG } = require_constants();
+    var { SYNC_SKIP_FLAG, SYNCED_HASH_KEY } = require_constants();
     function sanitizeFilename(name) {
       return (name || "Untitled").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 100);
     }
@@ -1188,6 +1214,36 @@ var require_note_utils = __commonJS({
       if (!local || !remote) return false;
       if (local.length === 10) return remote.slice(0, 10) !== local;
       return remote !== local;
+    }
+    function hashBody(body) {
+      const text = String(body || "").replace(/\r\n/g, "\n").trim();
+      let hash = 2166136261;
+      for (let i = 0; i < text.length; i++) {
+        hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+      }
+      return `h${(hash >>> 0).toString(16).padStart(8, "0")}`;
+    }
+    function noteBodyMatchesBlock(body, block) {
+      const text = String(body || "").trim();
+      if (hashBody(text) === hashBody(blockToContent(block))) return true;
+      const asset = text.split(/\r?\n/, 1)[0].trim().match(/^!?\[\[(.+)\]\]$/);
+      if (!asset || !asset[1].includes(`-${block.id}.`)) return false;
+      return hashBody(text) === hashBody(blockToContent(block, {
+        imageSrc: asset[1],
+        attachmentUrl: asset[1],
+        useObsidianLinks: true
+      }));
+    }
+    function hasUnsentLocalChanges(frontmatter, body, block) {
+      const syncedHash = String(frontmatter?.[SYNCED_HASH_KEY] || "");
+      if (syncedHash && syncedHash === hashBody(body)) return false;
+      return !noteBodyMatchesBlock(body, block);
+    }
+    function hasUnseenRemoteChanges(frontmatter, block) {
+      if (!remoteChangedSinceSync(frontmatter?.updated_at, block?.updated_at)) return false;
+      const sameTitle = String(block.title || "") === String(frontmatter.title || "");
+      const sameBody = frontmatter[SYNCED_HASH_KEY] === hashBody(blockToContent(block));
+      return !(sameTitle && sameBody);
     }
     function stringifyFrontmatterValue(value) {
       if (typeof value === "boolean") return value ? "true" : "false";
@@ -1381,7 +1437,10 @@ ${frontmatterRaw}
       sanitizeFolderName,
       isSyncSkipped,
       getArenaFrontmatter,
-      remoteChangedSinceSync,
+      hashBody,
+      noteBodyMatchesBlock,
+      hasUnsentLocalChanges,
+      hasUnseenRemoteChanges,
       frontmatterObjectToYaml,
       blockToContent,
       splitNoteContent,
@@ -1402,6 +1461,7 @@ var require_plugin = __commonJS({
     var {
       DEFAULT_FOLDER,
       SYNC_SKIP_FLAG,
+      SYNCED_HASH_KEY,
       ARENA_FRONTMATTER_KEYS,
       DEFAULT_SETTINGS,
       CHANNEL_SELECT_BATCH_SIZE,
@@ -1420,7 +1480,10 @@ var require_plugin = __commonJS({
       sanitizeFolderName,
       isSyncSkipped,
       getArenaFrontmatter,
-      remoteChangedSinceSync,
+      hashBody,
+      noteBodyMatchesBlock,
+      hasUnsentLocalChanges,
+      hasUnseenRemoteChanges,
       frontmatterObjectToYaml,
       blockToContent,
       splitNoteContent,
@@ -1495,6 +1558,7 @@ var require_plugin = __commonJS({
         if (!Array.isArray(this.settings.channelsCache)) {
           this.settings.channelsCache = [];
         }
+        this.setExcludedFolders(this.settings.excludedFolders);
         this.settings.channelBrowser = Object.assign(
           createChannelBrowserState(),
           this.settings.channelBrowser || {}
@@ -1567,6 +1631,31 @@ var require_plugin = __commonJS({
           console.error("Are.na Bridge: could not write response cache file:", error);
         }
       }
+      setExcludedFolders(paths) {
+        const folders = (Array.isArray(paths) ? paths : []).map((path) => String(path || "").trim()).filter(Boolean).map((path) => normalizePath(path));
+        this.settings.excludedFolders = [...new Set(folders)];
+      }
+      // Case-insensitive on purpose: "libellus" must protect "Libellus", and most
+      // vaults live on case-insensitive file systems anyway.
+      isPathExcluded(path) {
+        if (!path) return false;
+        const target = `${normalizePath(path)}/`.toLowerCase();
+        return this.settings.excludedFolders.some((folder) => folder === "/" || target.startsWith(`${folder}/`.toLowerCase()));
+      }
+      // Shows the reason and returns true when the plugin must not touch this path.
+      blockExcludedPath(path) {
+        if (!this.isPathExcluded(path)) return false;
+        new Notice(this.t("notices.excludedFolder", { path }), 8e3);
+        return true;
+      }
+      // Excluded paths that match no folder in the vault: most likely a typo, which
+      // would leave the folder unprotected without any other sign.
+      getMissingExcludedFolders() {
+        const existing = new Set(
+          this.app.vault.getAllLoadedFiles().filter((file) => file instanceof TFolder).map((folder) => normalizePath(folder.path).toLowerCase())
+        );
+        return this.settings.excludedFolders.filter((folder) => !existing.has(folder.toLowerCase()));
+      }
       getChannelFolderMappings() {
         if (!this.settings.channelFolders || typeof this.settings.channelFolders !== "object" || Array.isArray(this.settings.channelFolders)) {
           this.settings.channelFolders = {};
@@ -1625,7 +1714,8 @@ var require_plugin = __commonJS({
       resolveChannelFolder(channelSlug, channelTitle = "", channelFolders = null, options = {}) {
         const slug = String(channelSlug || "").trim();
         if (!slug) return normalizePath(this.settings.folder);
-        const stored = this.getChannelFolderMappings()[slug] || "";
+        const recorded = this.getChannelFolderMappings()[slug] || "";
+        const stored = this.isPathExcluded(recorded) ? "" : recorded;
         const preferred = this.getPreferredChannelFolder(slug, channelFolders);
         const storedCount = stored && preferred?.counts ? preferred.counts.get(stored) || 0 : 0;
         let resolved = stored || this.getDefaultChannelFolder(slug, channelTitle);
@@ -1976,6 +2066,7 @@ var require_plugin = __commonJS({
         const channelFolders = /* @__PURE__ */ new Map();
         const uncachedFiles = [];
         for (const file of this.app.vault.getMarkdownFiles()) {
+          if (this.isPathExcluded(file.path)) continue;
           const cache = this.app.metadataCache.getFileCache(file);
           const frontmatter = cache?.frontmatter;
           if (frontmatter?.blockid != null) {
@@ -2010,7 +2101,7 @@ var require_plugin = __commonJS({
         if (cached) return cached;
         if (rawContent == null) return {};
         const fallback = {};
-        for (const key of ["blockid", "title", "channel", SYNC_SKIP_FLAG]) {
+        for (const key of [...ARENA_FRONTMATTER_KEYS, SYNC_SKIP_FLAG]) {
           const value = extractFrontmatterScalar(rawContent, key);
           if (value != null) fallback[key] = value;
         }
@@ -2019,7 +2110,11 @@ var require_plugin = __commonJS({
       async readNoteState(file) {
         const content = await this.app.vault.read(file);
         const { body } = splitNoteContent(content);
-        const frontmatter = this.getFileFrontmatter(file, content);
+        const frontmatter = { ...this.getFileFrontmatter(file, content) };
+        for (const key of ["updated_at", SYNCED_HASH_KEY]) {
+          const value = extractFrontmatterScalar(content, key);
+          if (value != null) frontmatter[key] = value;
+        }
         return { content, body, frontmatter };
       }
       getPublishCodeBlockFilterLanguages() {
@@ -2054,17 +2149,27 @@ var require_plugin = __commonJS({
           return false;
         }
       }
+      // The first line of an imported Link block: [title](source_url). Compared by
+      // its ending, so brackets in the title or parentheses in the URL do not hide it.
+      isBlockSourceLink(line, frontmatter) {
+        const sourceUrl = String(frontmatter?.source_url || "").trim();
+        if (!sourceUrl || String(frontmatter.class).trim().toLowerCase() !== "link") return false;
+        const ending = `](${sourceUrl})`;
+        const t = line.trim();
+        return t.startsWith("[") && t.endsWith(ending) && !t.slice(0, -ending.length).includes("](");
+      }
       // The imported body of a media block embeds the asset (link/embed) alongside
       // the user's annotation. Strip the asset reference wherever it sits so only
       // the annotation is pushed to `description` — and so the auto-generated link
       // is not re-interpreted by Are.na as a real link in the description.
-      extractBlockAnnotation(body) {
+      extractBlockAnnotation(body, frontmatter) {
         const isAssetReference = (line) => {
           const t = line.trim();
           if (!t) return false;
           if (/^!?\[\[[^\]]*\]\]$/.test(t)) return true;
           const img = t.match(/^!\[[^\]]*\]\(([^)]*)\)$/);
           if (img) return true;
+          if (this.isBlockSourceLink(t, frontmatter)) return true;
           const link = t.match(/^\[[^\]]*\]\(([^)]*)\)$/);
           if (link) return this.isAssetUrl(link[1]);
           return false;
@@ -2075,12 +2180,31 @@ var require_plugin = __commonJS({
       // media annotations to `description`.
       buildBlockUpdateFields(frontmatter, body, title) {
         if (this.isDescriptionBlockClass(frontmatter)) {
-          const description = this.extractBlockAnnotation(body);
+          const description = this.extractBlockAnnotation(body, frontmatter);
           const fields = { title };
           if (description) fields.description = description;
           return fields;
         }
         return { title, content: body };
+      }
+      // Hash to record after a push. Whatever was left out of the push must keep
+      // counting as a local change. Code blocks and callouts are already missing
+      // from publishBody. In a media note only the annotation is sent, so an edited
+      // link or an extra embed leaves the note without a hash.
+      getPushedBodyHash(frontmatter, publishBody, block) {
+        if (this.isDescriptionBlockClass(frontmatter) && !noteBodyMatchesBlock(publishBody, block)) return "";
+        return hashBody(publishBody);
+      }
+      // Replaces a note body unless the file changed after `raw` was read, which
+      // downloads and confirmation dialogs leave time for. Returns whether it wrote.
+      async overwriteNoteBody(file, raw, body) {
+        if (await this.app.vault.read(file) !== raw) return false;
+        await this.app.vault.modify(file, replaceBodyPreservingFrontmatter(raw, body));
+        return true;
+      }
+      formatNoteNames(files) {
+        const names = files.slice(0, 5).map((file) => file.basename).join(", ");
+        return files.length > 5 ? `${names}\u2026` : names;
       }
       async getFolderLinkedChannelSlug(folder, files = null) {
         const folderPath = normalizePath(folder?.path || "");
@@ -2329,8 +2453,9 @@ var require_plugin = __commonJS({
         }
         return candidate;
       }
-      async mergeArenaFrontmatter(file, block, channelSlug = "", existingFrontmatter = {}) {
+      async mergeArenaFrontmatter(file, block, channelSlug = "", existingFrontmatter = {}, bodyHash = "") {
         const arenaFrontmatter = getArenaFrontmatter(block, channelSlug, existingFrontmatter);
+        if (bodyHash) arenaFrontmatter[SYNCED_HASH_KEY] = bodyHash;
         await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
           for (const key of ARENA_FRONTMATTER_KEYS) {
             if (Object.prototype.hasOwnProperty.call(arenaFrontmatter, key)) {
@@ -2352,6 +2477,7 @@ var require_plugin = __commonJS({
           const channelRef = channel.id || channel.slug;
           let uploaded = 0;
           let skipped = 0;
+          const remoteChanged = [];
           for (const file of files) {
             progressNotice.setMessage(this.t("notices.uploadingNotesProgress", { uploaded, total: files.length }));
             const { frontmatter, body } = await this.readNoteState(file);
@@ -2366,6 +2492,11 @@ var require_plugin = __commonJS({
             const canReuseRemoteBlock = !forceRepublishAll && frontmatter.blockid && (!noteChannelSlug || noteChannelSlug === currentChannelIdentifier);
             if (canReuseRemoteBlock) {
               try {
+                const remote = await this.arena.getBlock(frontmatter.blockid);
+                if (hasUnseenRemoteChanges(frontmatter, remote)) {
+                  remoteChanged.push(file);
+                  continue;
+                }
                 block = await this.arena.updateBlock(
                   frontmatter.blockid,
                   this.buildBlockUpdateFields(frontmatter, publishBody, frontmatter.title || file.basename)
@@ -2382,7 +2513,13 @@ var require_plugin = __commonJS({
               block = await this.arena.pushBlock(channelRef, publishBody, file.basename);
             }
             this.trackBlockMutation(block, channelIdentifier);
-            await this.mergeArenaFrontmatter(file, block, channelIdentifier, frontmatter);
+            await this.mergeArenaFrontmatter(
+              file,
+              block,
+              channelIdentifier,
+              frontmatter,
+              this.getPushedBodyHash(frontmatter, publishBody, block)
+            );
             uploaded++;
           }
           const summary = skipped > 0 ? this.t("notices.folderUploadSummarySkipped", {
@@ -2392,6 +2529,12 @@ var require_plugin = __commonJS({
             flag: SYNC_SKIP_FLAG
           }) : this.t("notices.folderUploadSummary", { uploaded, title: channel.title });
           new Notice(summary);
+          if (remoteChanged.length > 0) {
+            new Notice(this.t("notices.folderUploadRemoteChanged", {
+              count: remoteChanged.length,
+              notes: this.formatNoteNames(remoteChanged)
+            }), 1e4);
+          }
         } finally {
           if (shouldHideNotice) progressNotice.hide();
         }
@@ -2571,6 +2714,7 @@ var require_plugin = __commonJS({
       }
       async cmdUploadFolderAsChannel(folder) {
         if (!this.checkSettings()) return;
+        if (this.blockExcludedPath(folder.path)) return;
         const files = folder.children.filter((file) => file instanceof TFile && file.extension === "md");
         if (files.length === 0) {
           new Notice(this.t("notices.folderHasNoNotes"));
@@ -2662,6 +2806,7 @@ var require_plugin = __commonJS({
       }
       async cmdPullFolderFromChannel(folder) {
         if (!this.checkSettings()) return;
+        if (this.blockExcludedPath(folder.path)) return;
         const files = folder.children.filter((file) => file instanceof TFile && file.extension === "md");
         const linkedChannelIdentifier = await this.getFolderLinkedChannelSlug(folder, files);
         if (!linkedChannelIdentifier) {
@@ -2676,6 +2821,7 @@ var require_plugin = __commonJS({
         if (!this.checkSettings()) return;
         file = file || this.app.workspace.getActiveFile();
         if (!file) return;
+        if (this.blockExcludedPath(file.path)) return;
         const { content, body, frontmatter } = await this.readNoteState(file);
         if (isSyncSkipped(frontmatter)) {
           new Notice(this.t("notices.noteMarkedSkipped", { flag: SYNC_SKIP_FLAG }));
@@ -2693,14 +2839,31 @@ var require_plugin = __commonJS({
         try {
           const transferState = this.createTransferState();
           const block = await this.arena.getBlock(blockId);
+          if (hasUnsentLocalChanges(frontmatter, body, block)) {
+            const proceed = await new Promise((resolve) => {
+              new ConfirmModal(
+                this.app,
+                this.t("notices.localNoteChanged", { id: blockId }),
+                resolve,
+                { t: this.t }
+              ).open();
+            });
+            if (!proceed) {
+              new Notice(this.t("notices.pullCancelled"));
+              return;
+            }
+          }
           const newBody = await this.buildImportedBlockContent(
             block,
             file.parent?.path || this.settings.folder,
             file.path,
             transferState
           );
-          await this.app.vault.modify(file, replaceBodyPreservingFrontmatter(content, newBody));
-          await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter);
+          if (!await this.overwriteNoteBody(file, content, newBody)) {
+            new Notice(this.t("notices.noteChangedDuringPull"), 8e3);
+            return;
+          }
+          await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter, hashBody(newBody));
           if (frontmatter.channel && file.parent?.path) {
             this.recordChannelFolder(frontmatter.channel, file.parent.path);
           }
@@ -2714,6 +2877,7 @@ var require_plugin = __commonJS({
         if (!this.checkSettings()) return;
         file = file || this.app.workspace.getActiveFile();
         if (!file) return;
+        if (this.blockExcludedPath(file.path)) return;
         const { body, frontmatter } = await this.readNoteState(file);
         if (isSyncSkipped(frontmatter)) {
           new Notice(this.t("notices.noteMarkedSkipped", { flag: SYNC_SKIP_FLAG }));
@@ -2726,7 +2890,7 @@ var require_plugin = __commonJS({
         if (blockId) {
           try {
             const remote = await this.getArenaJson(`/blocks/${blockId}`);
-            if (remoteChangedSinceSync(frontmatter.updated_at, remote?.updated_at)) {
+            if (hasUnseenRemoteChanges(frontmatter, remote)) {
               const proceed = await new Promise((resolve) => {
                 new ConfirmModal(
                   this.app,
@@ -2751,7 +2915,13 @@ var require_plugin = __commonJS({
           try {
             const block = await this.arena.updateBlock(blockId, this.buildBlockUpdateFields(frontmatter, publishBody, title));
             this.trackBlockMutation(block, frontmatter.channel || "");
-            await this.mergeArenaFrontmatter(file, block, frontmatter.channel || "", frontmatter);
+            await this.mergeArenaFrontmatter(
+              file,
+              block,
+              frontmatter.channel || "",
+              frontmatter,
+              this.getPushedBodyHash(frontmatter, publishBody, block)
+            );
             if (frontmatter.channel && file.parent?.path) {
               this.recordChannelFolder(frontmatter.channel, file.parent.path);
             }
@@ -2828,7 +2998,7 @@ var require_plugin = __commonJS({
         try {
           const block = await this.arena.pushBlock(channelRef, body, title);
           this.trackBlockMutation(block, channelSlug);
-          await this.mergeArenaFrontmatter(file, block, channelSlug, frontmatter);
+          await this.mergeArenaFrontmatter(file, block, channelSlug, frontmatter, hashBody(body));
           if (file.parent?.path) this.recordChannelFolder(channelSlug, file.parent.path);
           await this.persistData();
           new Notice(this.t("notices.notePublished", { channel: channelSlug, id: block.id }));
@@ -2848,12 +3018,17 @@ var require_plugin = __commonJS({
               new Notice(this.t("notices.couldNotExtractBlockId"));
               return;
             }
+            if (this.blockExcludedPath(this.settings.folder)) return;
             try {
               const block = await this.arena.getBlock(id);
               const transferState = this.createTransferState();
               const result = await this.saveBlock(block, "", null, null, transferState);
               if (!result.written && result.reason === "local_publish_only") {
                 new Notice(this.t("notices.blockImportSkippedToProtectLocalOnlyMarkdown"), 8e3);
+                return;
+              }
+              if (!result.written && result.reason === "local_changes") {
+                new Notice(this.t("notices.blockImportSkippedLocalChanges", { note: result.file.basename }), 8e3);
                 return;
               }
               new Notice(this.t("notices.blockImported", { id }));
@@ -2897,10 +3072,12 @@ var require_plugin = __commonJS({
             }
             folder = chosen;
           }
+          if (this.blockExcludedPath(folder)) return;
           await this.ensureFolder(folder);
           let saved = 0;
           let skippedByFlag = 0;
           let skippedToProtectLocalOnly = 0;
+          const locallyChanged = [];
           let failed = 0;
           let page = 1;
           while (true) {
@@ -2913,13 +3090,15 @@ var require_plugin = __commonJS({
                 if (result.written) saved++;
                 else if (result.reason === "sync_skip") skippedByFlag++;
                 else if (result.reason === "local_publish_only") skippedToProtectLocalOnly++;
+                else if (result.reason === "local_changes") locallyChanged.push(result.file);
               } catch (error) {
                 failed++;
                 console.error(`Are.na Bridge: could not import block ${block?.id}:`, error);
               }
             }
             if (!data.meta?.has_more_pages) break;
-            if (!await this.confirmNextPageLoad(`"${channelTitle}"`, page, saved + skippedByFlag + skippedToProtectLocalOnly + failed, data.meta?.total_count)) break;
+            const processed = saved + skippedByFlag + skippedToProtectLocalOnly + locallyChanged.length + failed;
+            if (!await this.confirmNextPageLoad(`"${channelTitle}"`, page, processed, data.meta?.total_count)) break;
             page++;
           }
           this.recordChannelFolder(channelIdentifier, folder);
@@ -2932,6 +3111,12 @@ var require_plugin = __commonJS({
           new Notice(summary);
           if (skippedToProtectLocalOnly > 0) {
             new Notice(this.t("notices.channelImportProtectedLocalOnlyMarkdown", { count: skippedToProtectLocalOnly }), 8e3);
+          }
+          if (locallyChanged.length > 0) {
+            new Notice(this.t("notices.channelImportProtectedLocalChanges", {
+              count: locallyChanged.length,
+              notes: this.formatNoteNames(locallyChanged)
+            }), 1e4);
           }
           if (failed > 0) {
             new Notice(this.t("notices.channelImportFailedBlocks", { count: failed }), 8e3);
@@ -2967,18 +3152,26 @@ var require_plugin = __commonJS({
           if (this.noteHasPublishOnlyContent(localBody)) {
             return { written: false, reason: "local_publish_only" };
           }
+          if (hasUnsentLocalChanges(frontmatter, localBody, block)) {
+            return { written: false, reason: "local_changes", file: existing };
+          }
           const body2 = await this.buildImportedBlockContent(block, targetFolder, existing.path, transferState);
-          await this.app.vault.modify(existing, replaceBodyPreservingFrontmatter(raw, body2));
-          await this.mergeArenaFrontmatter(existing, block, channelSlug, frontmatter);
+          if (!await this.overwriteNoteBody(existing, raw, body2)) {
+            return { written: false, reason: "local_changes", file: existing };
+          }
+          await this.mergeArenaFrontmatter(existing, block, channelSlug, frontmatter, hashBody(body2));
           if (channelSlug && existing.parent?.path) {
             this.recordChannelFolder(channelSlug, existing.parent.path);
           }
           index.set(blockKey, existing);
           return { written: true, reason: "" };
         }
-        const frontmatterYaml = frontmatterObjectToYaml(getArenaFrontmatter(block, channelSlug));
         const filename = this.app.vault.getAbstractFileByPath(preferredPath) ? this.getUniqueNotePath(targetFolder, noteTitle) : preferredPath;
         const body = await this.buildImportedBlockContent(block, targetFolder, filename, transferState);
+        const frontmatterYaml = frontmatterObjectToYaml({
+          ...getArenaFrontmatter(block, channelSlug),
+          [SYNCED_HASH_KEY]: hashBody(body)
+        });
         const noteContent = `${frontmatterYaml}
 
 ${body}`;
@@ -3083,6 +3276,18 @@ ${body}`;
         new Setting(containerEl).setName(this.plugin.t("settings.folderName")).setDesc(this.plugin.t("settings.folderDesc")).addText(
           (text) => text.setPlaceholder(DEFAULT_FOLDER).setValue(this.plugin.settings.folder).onChange((value) => {
             this.plugin.settings.folder = value.trim() || DEFAULT_FOLDER;
+            this.plugin.queueSaveSettings();
+          })
+        );
+        const describeExcludedFolders = () => {
+          const missing = this.plugin.getMissingExcludedFolders();
+          const description = this.plugin.t("settings.excludedFoldersDesc");
+          return missing.length > 0 ? `${description} ${this.plugin.t("settings.excludedFoldersMissing", { folders: missing.join(", ") })}` : description;
+        };
+        const excludedFoldersSetting = new Setting(containerEl).setName(this.plugin.t("settings.excludedFoldersName")).setDesc(describeExcludedFolders()).addTextArea(
+          (text) => text.setPlaceholder(this.plugin.t("settings.excludedFoldersPlaceholder")).setValue(this.plugin.settings.excludedFolders.join("\n")).onChange((value) => {
+            this.plugin.setExcludedFolders(value.split("\n"));
+            excludedFoldersSetting.setDesc(describeExcludedFolders());
             this.plugin.queueSaveSettings();
           })
         );

@@ -1,0 +1,386 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createPlugin, note, textBlock } = require("./obsidian-stub");
+
+const accept = (modal) => modal.resolve(true);
+const decline = (modal) => modal.resolve(false);
+const has = (messages, pattern) => messages.some((message) => pattern.test(message));
+
+// ---------------------------------------------------------------- 1. Excluded folders
+
+test("import does not match or modify notes in an excluded folder", async () => {
+  const post = note({ blockid: 1, channel: "canal" }, "Texto publicado en la web.");
+  const env = await createPlugin({
+    notes: { "Libellus/_posts/entrada.md": post },
+    blocks: [textBlock(1, "Texto de Are.na")],
+    settings: { excludedFolders: ["Libellus"] },
+  });
+  await env.plugin.fetchAndSaveChannel("canal");
+
+  assert.equal(env.vault.contents.get("Libellus/_posts/entrada.md"), post);
+  assert.equal(env.body("arena/Canal/Bloque 1.md"), "Texto de Are.na");
+});
+
+test("excluded notes are not candidates for the channel folder, indexed or not", async () => {
+  const notes = {
+    "Libellus/a.md": note({ blockid: 1, channel: "canal" }, "a"),
+    "Libellus/b.md": note({ blockid: 2, channel: "canal" }, "b"),
+    "Notas/c.md": note({ blockid: 3, channel: "canal" }, "c"),
+  };
+  const env = await createPlugin({ notes, settings: { excludedFolders: ["Libellus"] } });
+  env.plugin.app.metadataCache.uncached.add("Libellus/b.md");
+
+  const { blockIndex, channelFolders } = await env.plugin.buildVaultIndexes();
+  assert.deepEqual([...blockIndex.keys()], ["3"]);
+  assert.deepEqual([...channelFolders.get("canal").keys()], ["Notas"]);
+});
+
+test("a channel mapping recorded inside an excluded folder is not reused", async () => {
+  const env = await createPlugin({
+    notes: { "Libellus/_posts/x.md": "x" },
+    blocks: [textBlock(1, "Hola")],
+    settings: { excludedFolders: ["Libellus"], channelFolders: { canal: "Libellus/_posts" } },
+  });
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.ok(env.file("arena/Canal/Bloque 1.md"));
+  assert.equal(env.plugin.settings.channelFolders.canal, "arena/Canal");
+});
+
+test("pull, push, folder sync and folder update are refused in an excluded folder", async () => {
+  const content = note({ blockid: 1, channel: "canal" }, "Local");
+  const env = await createPlugin({
+    notes: { "Libellus/_posts/a.md": content },
+    blocks: [textBlock(1, "Remoto")],
+    settings: { excludedFolders: ["Libellus"] },
+  });
+  const file = env.file("Libellus/_posts/a.md");
+  for (const run of [
+    () => env.plugin.cmdPullBlock(file),
+    () => env.plugin.cmdPushNote(file),
+    () => env.plugin.cmdUploadFolderAsChannel(file.parent),
+    () => env.plugin.cmdPullFolderFromChannel(file.parent),
+  ]) {
+    const before = env.notices().length;
+    await run();
+    assert.match(env.notices().slice(before).join("\n"), /carpeta excluida/);
+  }
+  assert.equal(env.vault.contents.get(file.path), content);
+  assert.deepEqual(env.arena.requests, []);
+});
+
+test("importing a channel into an excluded folder is refused", async () => {
+  const env = await createPlugin({
+    notes: { "Libellus/x.md": "x" },
+    blocks: [textBlock(1, "Hola")],
+    settings: { excludedFolders: ["Libellus"], folder: "Libellus/arena" },
+  });
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.ok(has(env.notices(), /carpeta excluida/));
+  assert.equal(env.vault.getMarkdownFiles().length, 1);
+});
+
+test("excluded paths match whole folder names, ignoring case, slashes and Unicode form", async () => {
+  const env = await createPlugin({
+    notes: { "Libellus/x.md": "x" },
+    settings: { excludedFolders: [" /libellus/ ", "", "Difusio\u0301n", "Libelus"] },
+  });
+  assert.equal(env.plugin.isPathExcluded("Libellus/_posts/a.md"), true);
+  assert.equal(env.plugin.isPathExcluded("Libellus"), true);
+  assert.equal(env.plugin.isPathExcluded("Difusi\u00f3n/a.md"), true);
+  assert.equal(env.plugin.isPathExcluded("Libellus 2/a.md"), false);
+  assert.equal(env.plugin.isPathExcluded("Notas/Libellus.md"), false);
+  assert.deepEqual(env.plugin.getMissingExcludedFolders(), ["Difusi\u00f3n", "Libelus"]);
+});
+
+test("the settings panel stores one excluded folder per line and flags unknown ones", async () => {
+  const env = await createPlugin({ notes: { "Libellus/x.md": "x" } });
+  env.plugin.settingTab.display();
+  const setting = env.plugin.settingTab.containerEl.settings.find((item) => item.name === "Carpetas excluidas");
+  assert.doesNotMatch(setting.description, /No existe/);
+
+  setting.control._onChange("Libellus/\n\nLibelus\n");
+  assert.deepEqual(env.plugin.settings.excludedFolders, ["Libellus", "Libelus"]);
+  assert.match(setting.description, /No existe en el vault: Libelus\./);
+  await env.plugin.saveSettings();
+  assert.deepEqual(env.plugin.saved.excludedFolders, ["Libellus", "Libelus"]);
+});
+
+// ---------------------------------------------------------------- 2. Local changes
+
+async function importedChannel(blocks, options = {}) {
+  const env = await createPlugin({ blocks, ...options });
+  await env.plugin.fetchAndSaveChannel("canal");
+  return env;
+}
+
+test("re-import updates untouched notes and leaves edited ones alone", async () => {
+  const env = await importedChannel([textBlock(1, "Uno"), textBlock(2, "Dos")]);
+  env.edit("arena/Canal/Bloque 2.md", "Dos", "Dos, corregido en local");
+  env.arena.blocks.get("1").content.markdown = "Uno remoto";
+  env.arena.blocks.get("2").content.markdown = "Dos remoto";
+  await env.plugin.fetchAndSaveChannel("canal");
+
+  assert.equal(env.body("arena/Canal/Bloque 1.md"), "Uno remoto");
+  assert.equal(env.body("arena/Canal/Bloque 2.md"), "Dos, corregido en local");
+  assert.ok(has(env.notices(), /1 bloques importados/));
+  assert.ok(has(env.notices(), /^1 nota\(s\) sin sobrescribir.*Bloque 2/));
+});
+
+test("editing other frontmatter keys is not a local change", async () => {
+  const env = await importedChannel([textBlock(1, "Uno")]);
+  env.edit("arena/Canal/Bloque 1.md", "---\n", "---\ntopics: \"arte\"\n");
+  env.arena.blocks.get("1").content.markdown = "Uno remoto";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(env.body("arena/Canal/Bloque 1.md"), "Uno remoto");
+  assert.equal(env.frontmatter("arena/Canal/Bloque 1.md").topics, "arte");
+});
+
+test("a note without hash is overwritten only when it already matches the block", async () => {
+  const env = await createPlugin({
+    notes: {
+      "arena/igual.md": note({ blockid: 1, channel: "canal" }, "Mismo texto"),
+      "arena/distinta.md": note({ blockid: 2, channel: "canal" }, "Texto propio"),
+    },
+    blocks: [textBlock(1, "Mismo texto"), textBlock(2, "Texto de Are.na")],
+  });
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.match(env.frontmatter("arena/igual.md").arena_synced_hash, /^h[0-9a-f]{8}$/);
+  assert.equal(env.body("arena/distinta.md"), "Texto propio");
+  assert.equal(env.frontmatter("arena/distinta.md").arena_synced_hash, undefined);
+});
+
+test("a note without hash whose image was downloaded still matches its block", async () => {
+  const image = {
+    id: 7, type: "Image", title: "Foto", image: { src: "https://cdn.example/foto.jpg" },
+    description: { markdown: "Pie" }, updated_at: "2026-01-01T00:00:00Z",
+  };
+  const env = await importedChannel([image], { settings: { downloadAttachments: true } });
+  const path = "arena/Canal/Foto.md";
+  assert.match(env.body(path), /^!\[\[_assets\/Foto-7\.jpg\]\]/);
+  env.edit(path, /arena_synced_hash: .*\n/, "");
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.ok(env.frontmatter(path).arena_synced_hash);
+  assert.ok(!has(env.notices(), /sin sobrescribir/));
+});
+
+test("a note edited while its attachment downloads is not overwritten", async () => {
+  const image = {
+    id: 7, type: "Image", title: "Foto", image: { src: "https://cdn.example/foto.jpg" },
+    updated_at: "2026-01-01T00:00:00Z",
+  };
+  const env = await importedChannel([image], { settings: { downloadAttachments: true } });
+  const path = "arena/Canal/Foto.md";
+  env.plugin.downloadAsset = async () => {
+    env.vault.contents.set(path, `${env.vault.contents.get(path)}\n\nEscrito durante la descarga`);
+    return "arena/Canal/_assets/Foto-7.jpg";
+  };
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.match(env.body(path), /Escrito durante la descarga/);
+  assert.ok(has(env.notices(), /^1 nota\(s\) sin sobrescribir/));
+});
+
+test("pull asks before replacing local changes, and only then", async () => {
+  const path = "arena/Canal/Bloque 1.md";
+  const env = await importedChannel([textBlock(1, "Uno")], { onModal: decline });
+  await env.plugin.cmdPullBlock(env.file(path));
+  assert.equal(env.modals().length, 0);
+
+  env.edit(path, "Uno", "Uno local");
+  env.arena.blocks.get("1").content.markdown = "Uno remoto";
+  await env.plugin.cmdPullBlock(env.file(path));
+  assert.match(env.modals()[0], /cambios no enviados/);
+  assert.equal(env.body(path), "Uno local");
+  assert.ok(has(env.notices(), /Pull cancelado/));
+});
+
+test("an accepted pull replaces the note and leaves it in sync", async () => {
+  const path = "arena/Canal/Bloque 1.md";
+  const env = await importedChannel([textBlock(1, "Uno")], { onModal: accept });
+  env.edit(path, "Uno", "Uno local");
+  env.arena.blocks.get("1").content.markdown = "Uno remoto";
+  await env.plugin.cmdPullBlock(env.file(path));
+  assert.equal(env.body(path), "Uno remoto");
+  await env.plugin.cmdPullBlock(env.file(path));
+  assert.equal(env.modals().length, 1);
+});
+
+test("get block by ID does not overwrite a locally edited note", async () => {
+  const path = "arena/Canal/Bloque 1.md";
+  const env = await importedChannel([textBlock(1, "Uno")], { onModal: (modal) => modal.onSubmit("1") });
+  env.edit(path, "Uno", "Uno local");
+  await env.plugin.cmdGetBlockById();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(env.body(path), "Uno local");
+  assert.ok(has(env.notices(), /«Bloque 1» no se ha sobrescrito/));
+});
+
+test("a pushed note counts as in sync afterwards", async () => {
+  const path = "arena/Canal/Bloque 1.md";
+  const env = await importedChannel([textBlock(1, "Uno")]);
+  env.edit(path, "Uno", "Uno local");
+  await env.plugin.cmdPushNote(env.file(path));
+  assert.equal(env.arena.blocks.get("1").content.markdown, "Uno local");
+  env.arena.blocks.get("1").content.markdown = "Uno remoto";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(env.body(path), "Uno remoto");
+});
+
+test("content left out of a push stays protected after the filter is turned off", async () => {
+  const path = "arena/Canal/Bloque 1.md";
+  const env = await importedChannel([textBlock(1, "Uno")], { settings: { publishStripCallouts: true } });
+  env.edit(path, "Uno", "Uno\n\n> [!note] Solo local\n> Privado");
+  await env.plugin.cmdPushNote(env.file(path));
+  assert.doesNotMatch(env.arena.blocks.get("1").content.markdown, /Privado/);
+  env.plugin.settings.publishStripCallouts = false;
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.match(env.body(path), /Privado/);
+});
+
+test("an embed added to a media note is not sent, so it stays protected", async () => {
+  const image = {
+    id: 7, type: "Image", title: "Foto", image: { src: "https://cdn.example/foto.jpg" },
+    description: { markdown: "Pie" }, updated_at: "2026-01-01T00:00:00Z",
+  };
+  const path = "arena/Canal/Foto.md";
+  const env = await importedChannel([image]);
+  env.edit(path, "Pie", "Pie nuevo\n\n![[otra.jpg]]");
+  await env.plugin.cmdPushNote(env.file(path));
+  assert.equal(env.arena.blocks.get("7").description.markdown, "Pie nuevo");
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.match(env.body(path), /otra\.jpg/);
+});
+
+// ---------------------------------------------------------------- 3. Folder upload
+
+test("folder upload skips blocks edited on Are.na and uploads the rest", async () => {
+  const env = await importedChannel([textBlock(1, "Uno"), textBlock(2, "Dos")]);
+  env.edit("arena/Canal/Bloque 1.md", "Uno", "Uno local");
+  env.edit("arena/Canal/Bloque 2.md", "Dos", "Dos local");
+  Object.assign(env.arena.blocks.get("2"), {
+    content: { markdown: "Dos remoto" },
+    updated_at: "2026-06-01T00:00:00Z",
+  });
+  await env.plugin.cmdUploadFolderAsChannel(env.file("arena/Canal"));
+
+  assert.equal(env.arena.blocks.get("1").content.markdown, "Uno local");
+  assert.equal(env.arena.blocks.get("2").content.markdown, "Dos remoto");
+  assert.equal(env.body("arena/Canal/Bloque 2.md"), "Dos local");
+  assert.deepEqual(env.arena.writes(), ["PUT /blocks/1"]);
+  assert.ok(has(env.notices(), /^1 notas subidas/));
+  assert.ok(has(env.notices(), /^1 nota\(s\) sin subir.*Bloque 2/));
+});
+
+test("folder upload detects remote edits in a note Obsidian has not indexed", async () => {
+  const env = await importedChannel([textBlock(1, "Uno")]);
+  env.plugin.app.metadataCache.uncached.add("arena/Canal/Bloque 1.md");
+  Object.assign(env.arena.blocks.get("1"), {
+    content: { markdown: "Uno remoto" },
+    updated_at: "2026-06-01T00:00:00Z",
+  });
+  await env.plugin.cmdUploadFolderAsChannel(env.file("arena/Canal"));
+  assert.deepEqual(env.arena.writes(), []);
+});
+
+test("a newer updated_at with the same title and text is not a conflict", async () => {
+  const env = await importedChannel([textBlock(1, "Uno")]);
+  env.edit("arena/Canal/Bloque 1.md", "Uno", "Uno local");
+  env.arena.blocks.get("1").updated_at = "2026-06-01T00:00:00Z";
+  await env.plugin.cmdUploadFolderAsChannel(env.file("arena/Canal"));
+  assert.equal(env.arena.blocks.get("1").content.markdown, "Uno local");
+
+  env.arena.blocks.get("1").updated_at = "2026-07-01T00:00:00Z";
+  await env.plugin.cmdPushNote(env.file("arena/Canal/Bloque 1.md"));
+  assert.equal(env.modals().length, 0);
+});
+
+test("a renamed remote block is a conflict even if its text is the same", async () => {
+  const env = await importedChannel([textBlock(1, "Uno")]);
+  Object.assign(env.arena.blocks.get("1"), { title: "Otro título", updated_at: "2026-06-01T00:00:00Z" });
+  await env.plugin.cmdUploadFolderAsChannel(env.file("arena/Canal"));
+  assert.equal(env.arena.blocks.get("1").title, "Otro título");
+});
+
+test("folder upload recreates a deleted text block and publishes new notes", async () => {
+  const env = await importedChannel([textBlock(1, "Uno")]);
+  env.vault.add("arena/Canal/Nueva.md", "Nota nueva");
+  env.arena.blocks.delete("1");
+  await env.plugin.cmdUploadFolderAsChannel(env.file("arena/Canal"));
+  assert.deepEqual(env.arena.writes(), ["POST /blocks", "POST /blocks"]);
+  assert.ok(env.frontmatter("arena/Canal/Nueva.md").arena_synced_hash);
+});
+
+// ---------------------------------------------------------------- 4. Link blocks
+
+function linkBlock(extra = {}) {
+  return {
+    id: 5, type: "Link", title: "Artículo",
+    source: { url: "https://example.com/a", title: "Artículo" },
+    description: { markdown: "Mi nota" }, updated_at: "2026-01-01T00:00:00Z", ...extra,
+  };
+}
+
+test("pushing a Link block does not copy its own link into the description", async () => {
+  const path = "arena/Canal/Artículo.md";
+  const env = await importedChannel([linkBlock()]);
+  const imported = env.body(path);
+  await env.plugin.cmdUploadFolderAsChannel(env.file("arena/Canal"));
+  assert.equal(env.arena.blocks.get("5").description.markdown, "Mi nota");
+
+  env.edit(path, "Mi nota", "Mi nota ampliada\n\n[Otra fuente](https://example.org/b)");
+  await env.plugin.cmdPushNote(env.file(path));
+  assert.equal(
+    env.arena.blocks.get("5").description.markdown,
+    "Mi nota ampliada\n\n[Otra fuente](https://example.org/b)"
+  );
+
+  env.arena.blocks.get("5").description.markdown = "Mi nota";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(env.body(path), imported);
+});
+
+test("the Link is recognised with brackets in the title and parentheses in the URL", async () => {
+  const env = await importedChannel([linkBlock({
+    source: { url: "https://example.com/Ebro_(río)", title: "Ebro [mapa]" },
+  })]);
+  await env.plugin.cmdPushNote(env.file("arena/Canal/Artículo.md"));
+  assert.equal(env.arena.blocks.get("5").description.markdown, "Mi nota");
+});
+
+test("a Link block without description is not given one", async () => {
+  const env = await importedChannel([linkBlock({ description: null })]);
+  await env.plugin.cmdPushNote(env.file("arena/Canal/Artículo.md"));
+  assert.equal(env.arena.blocks.get("5").description, null);
+});
+
+test("pushing cleans up a description that already has the duplicated link", async () => {
+  const env = await importedChannel([linkBlock({
+    description: { markdown: "[Artículo](https://example.com/a)\n\nMi nota" },
+  })]);
+  await env.plugin.cmdPushNote(env.file("arena/Canal/Artículo.md"));
+  assert.equal(env.arena.blocks.get("5").description.markdown, "Mi nota");
+});
+
+test("a link to the source written in an Image note is still sent", async () => {
+  const env = await importedChannel([{
+    id: 7, type: "Image", title: "Foto", image: { src: "https://cdn.example/foto.jpg" },
+    source: { url: "https://example.com/a" }, updated_at: "2026-01-01T00:00:00Z",
+  }]);
+  const file = env.file("arena/Canal/Foto.md");
+  env.vault.contents.set(file.path, `${env.vault.contents.get(file.path)}\n\n[Fuente](https://example.com/a)`);
+  await env.plugin.cmdPushNote(file);
+  assert.equal(env.arena.blocks.get("7").description.markdown, "[Fuente](https://example.com/a)");
+});
+
+test("an image replaced by a local copy stays protected after a push", async () => {
+  const env = await importedChannel([{
+    id: 7, type: "Image", title: "Foto", image: { src: "https://cdn.example/foto.jpg" },
+    description: { markdown: "Pie" }, updated_at: "2026-01-01T00:00:00Z",
+  }]);
+  const path = "arena/Canal/Foto.md";
+  env.edit(path, "![Foto](https://cdn.example/foto.jpg)", "![[files/foto.jpg|Foto]]");
+  await env.plugin.cmdPushNote(env.file(path));
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.match(env.body(path), /^!\[\[files\/foto\.jpg\|Foto\]\]/);
+});

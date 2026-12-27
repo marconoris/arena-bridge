@@ -3,6 +3,9 @@
 const ARENA_API = "https://api.are.na/v3";
 const DEFAULT_FOLDER = "arena";
 const SYNC_SKIP_FLAG = "arena_skip_sync";
+// Hash of the note body as it was at the last pull or push. A note whose body no
+// longer matches it has local changes that were never sent.
+const SYNCED_HASH_KEY = "arena_synced_hash";
 const ARENA_PAGE_SIZE = 50;
 const CHANNEL_SELECT_BATCH_SIZE = 12;
 // Conservative default (Free tier is 120 req/min → 500ms with zero headroom).
@@ -64,6 +67,7 @@ const ARENA_FRONTMATTER_KEYS = [
   "source_url",
   "created_at",
   "updated_at",
+  SYNCED_HASH_KEY,
 ];
 
 const DEFAULT_SETTINGS = {
@@ -71,6 +75,7 @@ const DEFAULT_SETTINGS = {
   token: "",
   username: "",
   folder: DEFAULT_FOLDER,
+  excludedFolders: [],
   channelFolders: {},
   askFolderOnDownload: true,
   downloadAttachments: false,
@@ -91,6 +96,7 @@ module.exports = {
   ARENA_API,
   DEFAULT_FOLDER,
   SYNC_SKIP_FLAG,
+  SYNCED_HASH_KEY,
   ARENA_PAGE_SIZE,
   CHANNEL_SELECT_BATCH_SIZE,
   ARENA_REQUEST_DELAY_MS,

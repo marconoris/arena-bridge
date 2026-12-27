@@ -1,6 +1,6 @@
 "use strict";
 
-const { SYNC_SKIP_FLAG } = require("./constants");
+const { SYNC_SKIP_FLAG, SYNCED_HASH_KEY } = require("./constants");
 
 function sanitizeFilename(name) {
   return (name || "Untitled")
@@ -63,6 +63,55 @@ function remoteChangedSinceSync(localUpdatedAt, remoteUpdatedAt) {
   if (!local || !remote) return false;
   if (local.length === 10) return remote.slice(0, 10) !== local;
   return remote !== local;
+}
+
+// FNV-1a over the trimmed body. It only tells "same text" from "edited text",
+// so a small synchronous hash is enough and works on mobile (no Node crypto).
+// The "h" prefix keeps YAML from reading an all-digit hash as a number.
+function hashBody(body) {
+  const text = String(body || "").replace(/\r\n/g, "\n").trim();
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  }
+  return `h${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+// True when the note already holds what Are.na would write, so replacing its
+// body loses nothing.
+function noteBodyMatchesBlock(body, block) {
+  const text = String(body || "").trim();
+  if (hashBody(text) === hashBody(blockToContent(block))) return true;
+
+  // A downloaded image/attachment is linked by its local path instead of its
+  // remote URL. Rebuild the remote body with that same path before comparing.
+  const asset = text.split(/\r?\n/, 1)[0].trim().match(/^!?\[\[(.+)\]\]$/);
+  if (!asset || !asset[1].includes(`-${block.id}.`)) return false;
+  return hashBody(text) === hashBody(blockToContent(block, {
+    imageSrc: asset[1],
+    attachmentUrl: asset[1],
+    useObsidianLinks: true,
+  }));
+}
+
+// True when replacing the note body would lose edits that were never sent.
+// Notes synced before the hash existed cannot prove they are untouched, so any
+// difference with the remote block counts as a local change.
+function hasUnsentLocalChanges(frontmatter, body, block) {
+  const syncedHash = String(frontmatter?.[SYNCED_HASH_KEY] || "");
+  if (syncedHash && syncedHash === hashBody(body)) return false;
+  return !noteBodyMatchesBlock(body, block);
+}
+
+// True when pushing the note would overwrite remote edits. The timestamp alone
+// is not enough: updated_at has been seen moving without an edit, apparently
+// when the block is connected to another channel. If the title and text are
+// still the ones from the last sync, there is nothing to lose.
+function hasUnseenRemoteChanges(frontmatter, block) {
+  if (!remoteChangedSinceSync(frontmatter?.updated_at, block?.updated_at)) return false;
+  const sameTitle = String(block.title || "") === String(frontmatter.title || "");
+  const sameBody = frontmatter[SYNCED_HASH_KEY] === hashBody(blockToContent(block));
+  return !(sameTitle && sameBody);
 }
 
 function stringifyFrontmatterValue(value) {
@@ -288,7 +337,10 @@ module.exports = {
   sanitizeFolderName,
   isSyncSkipped,
   getArenaFrontmatter,
-  remoteChangedSinceSync,
+  hashBody,
+  noteBodyMatchesBlock,
+  hasUnsentLocalChanges,
+  hasUnseenRemoteChanges,
   frontmatterObjectToYaml,
   blockToContent,
   splitNoteContent,

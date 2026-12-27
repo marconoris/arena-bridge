@@ -45,6 +45,7 @@ Configure the plugin in Obsidian settings:
 - `Personal Access Token`: get it from [are.na/settings/oauth](https://www.are.na/settings/oauth). For channel creation and note push, use a token with `write` scope.
 - `Username (slug)`: your Are.na username, for example `marco-noris`.
 - `Folder`: base vault folder where imported blocks will be stored. Default: `arena`.
+- `Excluded folders`: vault folders the plugin must never touch, one path per line, subfolders included. Case is ignored, and the setting warns about paths that do not exist. See [Excluded Folders](#excluded-folders).
 - The plugin remembers the last resolved folder for each Are.na channel and reuses it on later syncs.
 - `Download attachments`: when enabled, only allowed attachment types are downloaded into the vault. Unsupported or ambiguous types stay linked remotely.
 - `Attachments folder`: local subfolder name for downloaded files. Default: `_assets`.
@@ -78,11 +79,11 @@ Imports a single block from Are.na.
 
 ### Update Note From Are.na (Pull)
 
-If the active note has `blockid` in frontmatter, the plugin refreshes its content from Are.na without overwriting unrelated custom frontmatter keys.
+If the active note has `blockid` in frontmatter, the plugin refreshes its content from Are.na without overwriting unrelated custom frontmatter keys. If the note may have changes that were not sent to Are.na, it asks before replacing them.
 
 ### Send Note to Are.na (Push)
 
-If the note already has `blockid`, the existing Are.na block is updated. Otherwise, the plugin lets you choose a channel and creates a new block.
+If the note already has `blockid`, the existing Are.na block is updated, asking first if the block was edited on Are.na after the last sync. Otherwise, the plugin lets you choose a channel and creates a new block.
 
 ### Create Channel in Are.na
 
@@ -97,6 +98,7 @@ Creates a new channel from Obsidian with one of these visibility modes:
 From the context menu of a vault folder, create a new Are.na channel and upload its `.md` notes as text blocks.
 
 - Notes that already have `blockid` are updated instead of duplicated.
+- Notes whose block was edited on Are.na after the last sync are left out and listed at the end. Push or pull them one by one.
 - New notes receive `blockid` and `channel` in frontmatter.
 - If the folder is already linked to a channel, the same context menu can resync it or pull updates from the linked Are.na channel.
 
@@ -129,7 +131,8 @@ title: "Block Title"
 user: marco-noris
 channel: my-channel
 created_at: 2024-01-01
-updated_at: 2024-03-01
+updated_at: "2024-03-01T10:00:00Z"
+arena_synced_hash: "h1a2b3c4d"
 ---
 ```
 
@@ -140,6 +143,29 @@ Important details:
 - If you move imported channel notes to another folder inside the vault, future channel syncs will prefer that new location.
 - Non-Are.na frontmatter keys are preserved.
 - If a note has `arena_skip_sync: true`, it is excluded from pull, push, and folder upload operations.
+
+## Sync Safety
+
+### Local Changes
+
+Every pull and push records a short hash of the note body in `arena_synced_hash`. If the body no longer matches it, the note has changes that were never sent:
+
+- Importing or updating a channel, or getting a block by ID, does not overwrite the note. Channel imports list the notes they left alone.
+- Pulling a single note asks for confirmation.
+
+Things to know:
+
+- Notes synced by earlier versions have no hash. They are only overwritten if their body already matches the block; otherwise they are treated as edited until you push or pull them once.
+- Only the body is compared. Changing the title or other frontmatter does not protect a note, and an import still replaces the title.
+- Anything that rewrites the body counts as a change, including formatters and plugins that replace remote images with local copies.
+
+### Remote Changes
+
+Before updating an existing block, a push or folder upload fetches it and compares it with the last sync. This adds one request per note that already has a block. A newer `updated_at` alone is not treated as a conflict when the title and text are still the synced ones, because Are.na can move that date without an edit. Notes without `updated_at` cannot be checked and are pushed as before.
+
+### Excluded Folders
+
+Notes in an excluded folder are never matched by `blockid`, do not influence where a channel is saved, and cannot be pulled, pushed, or used as an import destination. If a channel contains a block whose only note is in an excluded folder, the import creates a separate note in the channel folder.
 
 ## Supported Block Types
 
@@ -175,6 +201,14 @@ npm run dev
 ```
 
 Edit `src/`. `main.js` is the generated bundle.
+
+Run the tests against simulated notes and a simulated Are.na API:
+
+```bash
+npm test
+```
+
+They load `src/` by default. Use `ARENA_BRIDGE_ENTRY=main.js npm test` to check the bundle.
 
 Additional API and implementation notes are documented in [`docs/arena-api-notes.md`](docs/arena-api-notes.md).
 
