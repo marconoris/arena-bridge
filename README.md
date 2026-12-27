@@ -19,7 +19,7 @@ This plugin was built out of my own need to keep an Obsidian vault and Are.na wo
 
 ## Status
 
-Current version: `1.0.1-beta.7`
+Current version: `1.0.1-beta.8`
 
 On mobile, if the file explorer context menu does not expose plugin items reliably, use the Command Palette actions for the current note and the current note folder as a fallback.
 
@@ -86,7 +86,7 @@ https://www.are.na/marco-noris/my-channel
 Before importing, the plugin asks where to save the notes. You can choose:
 
 - the default folder, `{configured-folder}/{channel}`
-- the last folder used for that channel or, if most of its notes are somewhere else, that folder
+- the last folder used for that channel or, if you moved its notes, the folder where they are now. A folder that belongs to another channel is not offered, even if it holds some blocks that are in both
 - any other folder: type part of its name to search, or a new path to create it
 
 The plugin imports the first page and asks for confirmation before loading more pages.

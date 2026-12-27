@@ -652,9 +652,35 @@ async function offeredFolders(options) {
 
 test("a new channel offers the default folder first, then the one with its notes", async () => {
   const { env, choices } = await offeredFolders({ notes: channelNotes("Clippings", 7) });
-  assert.deepEqual(choices, ["Carpeta por defecto: arena/Canal", "Carpeta con notas de este canal: Clippings"]);
+  assert.deepEqual(choices, ["Carpeta por defecto: arena/Canal", "Carpeta donde ya está este canal: Clippings"]);
   assert.ok(has(env.notices(), /cancelad/i));
   assert.deepEqual(env.plugin.settings.channelFolders, {});
+});
+
+test("a folder that belongs to something else is not offered for a few shared blocks", async () => {
+  const notes = {
+    ...channelNotes("arena/Otro", 1, 2),
+    "arena/Otro/3.md": note({ blockid: 3, channel: "otro" }, "x"),
+    "arena/Otro/4.md": note({ blockid: 4, channel: "otro" }, "x"),
+    ...channelNotes("Clippings", 5),
+    "Clippings/mia.md": "una nota propia",
+  };
+  const { choices } = await offeredFolders({ notes });
+  assert.deepEqual(choices, ["Carpeta por defecto: arena/Canal"]);
+
+  // Without asking, new notes must not land in the other channel's folder.
+  const env = await createPlugin({ notes, blocks: [textBlock(9, "Nueva", { title: "nueva" })], settings: { askFolderOnDownload: false } });
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(env.plugin.settings.channelFolders.canal, "arena/Canal");
+  assert.ok(env.file("arena/Canal/nueva.md"));
+});
+
+test("a channel moved to another folder is offered there", async () => {
+  const { choices } = await offeredFolders({
+    notes: { ...channelNotes("Notas/Canal", 1, 2, 3), "Notas/Canal/mia.md": "una nota propia" },
+    settings: { channelFolders: { canal: "arena/Canal" } },
+  });
+  assert.deepEqual(choices, ["Carpeta por defecto: arena/Canal", "Carpeta donde ya está este canal: Notas/Canal"]);
 });
 
 test("a known channel offers the last used folder first", async () => {

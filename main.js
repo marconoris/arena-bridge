@@ -884,7 +884,7 @@ var require_i18n = __commonJS({
           chooseFolderPlaceholder: "Name or path",
           defaultFolder: "Default folder",
           lastUsedFolder: "Last used folder",
-          folderWithNotes: "Folder with notes from this channel",
+          folderWithNotes: "Folder where this channel already is",
           otherFolder: "Another folder",
           otherFolderDesc: "Type to search. It will be created if it does not exist.",
           saveHere: "Save here"
@@ -982,7 +982,7 @@ var require_i18n = __commonJS({
           publishStripCalloutsName: "Skip callouts on publish",
           publishStripCalloutsDesc: "Remove Obsidian callout blocks like `> [!note]` before sending Markdown to Are.na.",
           askFolderOnDownloadName: "Ask for folder when downloading a channel",
-          askFolderOnDownloadDesc: "Choose the folder each time you import a channel. If disabled, notes go where most of the channel's notes are; if there are none, to the last used folder or the default one.",
+          askFolderOnDownloadDesc: "Choose the folder each time you import a channel. If disabled, notes go to the folder where the channel already is or, for a new channel, to the default one.",
           cacheDiagnosticsTitle: "Cache diagnostics",
           cacheStatusName: "Cache status",
           cacheStatusSummary: "{{total}} API responses \xB7 {{users}} user \xB7 {{channels}} channels \xB7 {{blocks}} blocks \xB7 {{other}} other endpoints \xB7 {{localChannels}} channels in local list",
@@ -1078,7 +1078,7 @@ var require_i18n = __commonJS({
           chooseFolderPlaceholder: "Nombre o ruta",
           defaultFolder: "Carpeta por defecto",
           lastUsedFolder: "\xDAltima carpeta usada",
-          folderWithNotes: "Carpeta con notas de este canal",
+          folderWithNotes: "Carpeta donde ya est\xE1 este canal",
           otherFolder: "Otra carpeta",
           otherFolderDesc: "Escribe para buscarla. Si no existe, se crear\xE1.",
           saveHere: "Guardar aqu\xED"
@@ -1176,7 +1176,7 @@ var require_i18n = __commonJS({
           publishStripCalloutsName: "Omitir callouts al publicar",
           publishStripCalloutsDesc: "Elimina bloques callout de Obsidian como `> [!note]` antes de enviar el Markdown a Are.na.",
           askFolderOnDownloadName: "Preguntar carpeta al descargar un canal",
-          askFolderOnDownloadDesc: "Elige la carpeta cada vez que importas un canal. Si lo desactivas, se guarda donde est\xE9n la mayor\xEDa de sus notas; si no hay, en la \xFAltima carpeta usada o en la carpeta por defecto.",
+          askFolderOnDownloadDesc: "Elige la carpeta cada vez que importas un canal. Si lo desactivas, se guarda en la carpeta donde ya est\xE1 el canal o, si es nuevo, en la carpeta por defecto.",
           cacheDiagnosticsTitle: "Diagn\xF3stico de cach\xE9",
           cacheStatusName: "Estado de la cach\xE9",
           cacheStatusSummary: "{{total}} respuestas API \xB7 {{users}} de usuario \xB7 {{channels}} de canales \xB7 {{blocks}} de bloques \xB7 {{other}} de otros endpoints \xB7 {{localChannels}} canales en lista local",
@@ -1785,6 +1785,15 @@ var require_plugin = __commonJS({
         }
         counts.set(folder, (counts.get(folder) || 0) + 1);
       }
+      // A block can be in several channels, so a few notes of a channel may live in
+      // the folder of another one. A folder is the channel's own only when most of
+      // its notes are.
+      isMostlyFromChannel(folderPath, channelNotes) {
+        const folder = this.app.vault.getAbstractFileByPath(folderPath);
+        if (!(folder instanceof TFolder)) return false;
+        const notes = folder.children.filter((file) => file instanceof TFile && file.extension === "md");
+        return channelNotes * 2 > notes.length;
+      }
       getPreferredChannelFolder(channelSlug, channelFolders) {
         const slug = String(channelSlug || "").trim();
         if (!slug || !(channelFolders instanceof Map)) return null;
@@ -1793,7 +1802,7 @@ var require_plugin = __commonJS({
         let folder = "";
         let count = 0;
         for (const [candidate, hits] of counts.entries()) {
-          if (hits <= count) continue;
+          if (hits <= count || !this.isMostlyFromChannel(candidate, hits)) continue;
           folder = candidate;
           count = hits;
         }

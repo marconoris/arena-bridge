@@ -301,6 +301,16 @@ class ArenaManagerPlugin extends Plugin {
     counts.set(folder, (counts.get(folder) || 0) + 1);
   }
 
+  // A block can be in several channels, so a few notes of a channel may live in
+  // the folder of another one. A folder is the channel's own only when most of
+  // its notes are.
+  isMostlyFromChannel(folderPath, channelNotes) {
+    const folder = this.app.vault.getAbstractFileByPath(folderPath);
+    if (!(folder instanceof TFolder)) return false;
+    const notes = folder.children.filter((file) => file instanceof TFile && file.extension === "md");
+    return channelNotes * 2 > notes.length;
+  }
+
   getPreferredChannelFolder(channelSlug, channelFolders) {
     const slug = String(channelSlug || "").trim();
     if (!slug || !(channelFolders instanceof Map)) return null;
@@ -311,7 +321,7 @@ class ArenaManagerPlugin extends Plugin {
     let folder = "";
     let count = 0;
     for (const [candidate, hits] of counts.entries()) {
-      if (hits <= count) continue;
+      if (hits <= count || !this.isMostlyFromChannel(candidate, hits)) continue;
       folder = candidate;
       count = hits;
     }
