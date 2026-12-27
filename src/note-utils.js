@@ -77,40 +77,29 @@ function hashBody(body) {
   return `h${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-// True when the note already holds what Are.na would write, so replacing its
-// body loses nothing.
-function noteBodyMatchesBlock(body, block) {
-  const text = String(body || "").trim();
-  if (hashBody(text) === hashBody(blockToContent(block))) return true;
-
-  // A downloaded image/attachment is linked by its local path instead of its
-  // remote URL. Rebuild the remote body with that same path before comparing.
-  const asset = text.split(/\r?\n/, 1)[0].trim().match(/^!?\[\[(.+)\]\]$/);
-  if (!asset || !asset[1].includes(`-${block.id}.`)) return false;
-  return hashBody(text) === hashBody(blockToContent(block, {
-    imageSrc: asset[1],
-    attachmentUrl: asset[1],
-    useObsidianLinks: true,
-  }));
+// True when the note already holds what an import would write, so replacing its
+// body loses nothing. `assetLine` is the local copy the import would keep.
+function noteBodyMatchesBlock(body, block, assetLine = "") {
+  return hashBody(body) === hashBody(blockToContent(block, { assetLine }));
 }
 
 // True when replacing the note body would lose edits that were never sent.
 // Notes synced before the hash existed cannot prove they are untouched, so any
 // difference with the remote block counts as a local change.
-function hasUnsentLocalChanges(frontmatter, body, block) {
+function hasUnsentLocalChanges(frontmatter, body, block, assetLine = "") {
   const syncedHash = String(frontmatter?.[SYNCED_HASH_KEY] || "");
   if (syncedHash && syncedHash === hashBody(body)) return false;
-  return !noteBodyMatchesBlock(body, block);
+  return !noteBodyMatchesBlock(body, block, assetLine);
 }
 
 // True when pushing the note would overwrite remote edits. The timestamp alone
 // is not enough: updated_at has been seen moving without an edit, apparently
 // when the block is connected to another channel. If the title and text are
 // still the ones from the last sync, there is nothing to lose.
-function hasUnseenRemoteChanges(frontmatter, block) {
+function hasUnseenRemoteChanges(frontmatter, block, assetLine = "") {
   if (!remoteChangedSinceSync(frontmatter?.updated_at, block?.updated_at)) return false;
   const sameTitle = String(block.title || "") === String(frontmatter.title || "");
-  const sameBody = frontmatter[SYNCED_HASH_KEY] === hashBody(blockToContent(block));
+  const sameBody = frontmatter[SYNCED_HASH_KEY] === hashBody(blockToContent(block, { assetLine }));
   return !(sameTitle && sameBody);
 }
 
@@ -164,7 +153,9 @@ function blockToContent(block, options = {}) {
     if (description) parts.push("\n" + description);
   } else if (type === "Image") {
     const imageSrc = options.imageSrc || block.image?.src;
-    if (imageSrc) {
+    if (options.assetLine) {
+      parts.push(options.assetLine);
+    } else if (imageSrc) {
       if (options.useObsidianLinks) parts.push(`![[${imageSrc}]]`);
       else parts.push(`![${block.title || ""}](${imageSrc})`);
     }
@@ -172,7 +163,9 @@ function blockToContent(block, options = {}) {
     if (description) parts.push("\n" + description);
   } else if (type === "Attachment") {
     const attachmentUrl = options.attachmentUrl || block.attachment?.url;
-    if (attachmentUrl) {
+    if (options.assetLine) {
+      parts.push(options.assetLine);
+    } else if (attachmentUrl) {
       if (options.useObsidianLinks) parts.push(`[[${attachmentUrl}]]`);
       else parts.push(`[${block.title || "Attachment"}](${attachmentUrl})`);
     }

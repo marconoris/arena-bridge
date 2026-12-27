@@ -170,7 +170,8 @@ test("a note edited while its attachment downloads is not overwritten", async ()
     id: 7, type: "Image", title: "Foto", image: { src: "https://cdn.example/foto.jpg" },
     updated_at: "2026-01-01T00:00:00Z",
   };
-  const env = await importedChannel([image], { settings: { downloadAttachments: true } });
+  const env = await importedChannel([image]);
+  env.plugin.settings.downloadAttachments = true;
   const path = "arena/Canal/Foto.md";
   env.plugin.downloadAsset = async () => {
     env.vault.contents.set(path, `${env.vault.contents.get(path)}\n\nEscrito durante la descarga`);
@@ -373,14 +374,82 @@ test("a link to the source written in an Image note is still sent", async () => 
   assert.equal(env.arena.blocks.get("7").description.markdown, "[Fuente](https://example.com/a)");
 });
 
-test("an image replaced by a local copy stays protected after a push", async () => {
-  const env = await importedChannel([{
-    id: 7, type: "Image", title: "Foto", image: { src: "https://cdn.example/foto.jpg" },
-    description: { markdown: "Pie" }, updated_at: "2026-01-01T00:00:00Z",
-  }]);
-  const path = "arena/Canal/Foto.md";
-  env.edit(path, "![Foto](https://cdn.example/foto.jpg)", "![[files/foto.jpg|Foto]]");
-  await env.plugin.cmdPushNote(env.file(path));
+// ---------------------------------------------------------------- 5. Local copies of images
+
+const photo = (extra = {}) => ({
+  id: 7, type: "Image", title: "Foto", image: { src: "https://cdn.example/foto.jpg" },
+  updated_at: "2026-01-01T00:00:00Z", ...extra,
+});
+const fotoPath = "arena/Canal/Foto.md";
+
+// Imports the photo and then swaps the remote image for a copy in the vault.
+async function photoWithLocalCopy(block, options) {
+  const env = await importedChannel([block], options);
+  env.vault.add("arena/Canal/files/foto.jpg", "(binary)");
+  env.edit(fotoPath, "![Foto](https://cdn.example/foto.jpg)", "![[files/foto.jpg|Foto]]");
+  return env;
+}
+
+test("a local copy of the image is not a local change, with or without hash", async () => {
+  for (const removeHash of [false, true]) {
+    const env = await photoWithLocalCopy(photo());
+    if (removeHash) env.edit(fotoPath, /arena_synced_hash: .*\n/, "");
+    await env.plugin.fetchAndSaveChannel("canal");
+    assert.equal(env.body(fotoPath), "![[files/foto.jpg|Foto]]");
+    assert.ok(env.frontmatter(fotoPath).arena_synced_hash);
+    assert.ok(!has(env.notices(), /sin sobrescribir/));
+  }
+});
+
+test("import and pull update the caption and keep the local copy", async () => {
+  const env = await photoWithLocalCopy(photo({ description: { markdown: "Pie" } }));
   await env.plugin.fetchAndSaveChannel("canal");
-  assert.match(env.body(path), /^!\[\[files\/foto\.jpg\|Foto\]\]/);
+  env.arena.blocks.get("7").description.markdown = "Pie remoto";
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(env.body(fotoPath), "![[files/foto.jpg|Foto]]\n\n\nPie remoto");
+  env.arena.blocks.get("7").description.markdown = "Pie remoto 2";
+  await env.plugin.cmdPullBlock(env.file(fotoPath));
+  assert.equal(env.body(fotoPath), "![[files/foto.jpg|Foto]]\n\n\nPie remoto 2");
+  assert.equal(env.modals().length, 0);
+});
+
+test("a caption edited next to a local copy is still protected", async () => {
+  const env = await photoWithLocalCopy(photo({ description: { markdown: "Pie" } }));
+  env.edit(fotoPath, "Pie", "Pie local");
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.match(env.body(fotoPath), /Pie local/);
+  assert.ok(has(env.notices(), /^1 nota\(s\) sin sobrescribir/));
+});
+
+test("a link to a missing file is not a local copy", async () => {
+  const env = await photoWithLocalCopy(photo());
+  env.vault.remove("arena/Canal/files/foto.jpg");
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.ok(has(env.notices(), /^1 nota\(s\) sin sobrescribir/));
+});
+
+test("pushing a note with a local copy sends the caption and leaves it in sync", async () => {
+  const env = await photoWithLocalCopy(photo({ description: { markdown: "Pie" } }));
+  env.edit(fotoPath, "Pie", "Pie local");
+  await env.plugin.cmdPushNote(env.file(fotoPath));
+  assert.equal(env.arena.blocks.get("7").description.markdown, "Pie local");
+  assert.ok(env.frontmatter(fotoPath).arena_synced_hash);
+
+  env.arena.blocks.get("7").updated_at = "2027-01-01T00:00:00Z";
+  await env.plugin.cmdUploadFolderAsChannel(env.file("arena/Canal"));
+  assert.ok(!has(env.notices(), /sin subir/));
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(env.body(fotoPath), "![[files/foto.jpg|Foto]]\n\n\nPie local");
+});
+
+test("a downloaded image is fetched again only if its file is gone", async () => {
+  const env = await importedChannel([photo()], { settings: { downloadAttachments: true } });
+  const downloads = () => env.arena.requests.filter((request) => request.includes("cdn.example")).length;
+  assert.equal(downloads(), 1);
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(downloads(), 1);
+  env.vault.remove("arena/Canal/_assets/Foto-7.jpg");
+  await env.plugin.fetchAndSaveChannel("canal");
+  assert.equal(downloads(), 2);
+  assert.equal(env.body(fotoPath), "![[_assets/Foto-7.jpg]]");
 });

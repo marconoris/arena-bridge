@@ -870,12 +870,27 @@ class ArenaManagerPlugin extends Plugin {
     return { title, content: body };
   }
 
+  // First line of an Image/Attachment note when it links to a file in the vault
+  // instead of Are.na: a copy downloaded by this plugin or saved some other way.
+  // Imports keep that line. A link to a missing file does not count.
+  getLocalAssetLine(file, body, block) {
+    const type = block?.class || block?.type || "";
+    if (type !== "Image" && type !== "Attachment") return "";
+    const line = String(body || "").trim().split(/\r?\n/, 1)[0].trim();
+    const link = line.match(/^!?\[\[([^\]|#]+)[^\]]*\]\]$/);
+    if (!link) return "";
+    return this.app.metadataCache.getFirstLinkpathDest(link[1].trim(), file.path) ? line : "";
+  }
+
   // Hash to record after a push. Whatever was left out of the push must keep
   // counting as a local change. Code blocks and callouts are already missing
   // from publishBody. In a media note only the annotation is sent, so an edited
   // link or an extra embed leaves the note without a hash.
-  getPushedBodyHash(frontmatter, publishBody, block) {
-    if (this.isDescriptionBlockClass(frontmatter) && !noteBodyMatchesBlock(publishBody, block)) return "";
+  getPushedBodyHash(file, frontmatter, publishBody, block) {
+    if (this.isDescriptionBlockClass(frontmatter)) {
+      const assetLine = this.getLocalAssetLine(file, publishBody, block);
+      if (!noteBodyMatchesBlock(publishBody, block, assetLine)) return "";
+    }
     return hashBody(publishBody);
   }
 
@@ -1142,9 +1157,9 @@ class ArenaManagerPlugin extends Plugin {
     return relativeParts.length > 0 ? relativeParts.join("/") : ".";
   }
 
-  async buildImportedBlockContent(block, targetFolder, notePath, transferState = null) {
-    if (!this.settings.downloadAttachments) {
-      return blockToContent(block);
+  async buildImportedBlockContent(block, targetFolder, notePath, transferState = null, assetLine = "") {
+    if (assetLine || !this.settings.downloadAttachments) {
+      return blockToContent(block, { assetLine });
     }
 
     const type = block.class || block.type || "";
@@ -1243,7 +1258,7 @@ class ArenaManagerPlugin extends Plugin {
             // Same conflict guard as a single push, but a dialog per note would
             // be unusable here: leave the note out and report it at the end.
             const remote = await this.arena.getBlock(frontmatter.blockid);
-            if (hasUnseenRemoteChanges(frontmatter, remote)) {
+            if (hasUnseenRemoteChanges(frontmatter, remote, this.getLocalAssetLine(file, body, remote))) {
               remoteChanged.push(file);
               continue;
             }
@@ -1273,7 +1288,7 @@ class ArenaManagerPlugin extends Plugin {
           block,
           channelIdentifier,
           frontmatter,
-          this.getPushedBodyHash(frontmatter, publishBody, block)
+          this.getPushedBodyHash(file, frontmatter, publishBody, block)
         );
         uploaded++;
       }
@@ -1634,7 +1649,8 @@ class ArenaManagerPlugin extends Plugin {
     try {
       const transferState = this.createTransferState();
       const block = await this.arena.getBlock(blockId);
-      if (hasUnsentLocalChanges(frontmatter, body, block)) {
+      const assetLine = this.getLocalAssetLine(file, body, block);
+      if (hasUnsentLocalChanges(frontmatter, body, block, assetLine)) {
         const proceed = await new Promise((resolve) => {
           new ConfirmModal(
             this.app,
@@ -1652,7 +1668,8 @@ class ArenaManagerPlugin extends Plugin {
         block,
         file.parent?.path || this.settings.folder,
         file.path,
-        transferState
+        transferState,
+        assetLine
       );
       if (!await this.overwriteNoteBody(file, content, newBody)) {
         new Notice(this.t("notices.noteChangedDuringPull"), 8000);
@@ -1689,7 +1706,7 @@ class ArenaManagerPlugin extends Plugin {
       // ignored so the update below keeps handling the recreate flow.
       try {
         const remote = await this.getArenaJson(`/blocks/${blockId}`);
-        if (hasUnseenRemoteChanges(frontmatter, remote)) {
+        if (hasUnseenRemoteChanges(frontmatter, remote, this.getLocalAssetLine(file, body, remote))) {
           const proceed = await new Promise((resolve) => {
             new ConfirmModal(
               this.app,
@@ -1719,7 +1736,7 @@ class ArenaManagerPlugin extends Plugin {
           block,
           frontmatter.channel || "",
           frontmatter,
-          this.getPushedBodyHash(frontmatter, publishBody, block)
+          this.getPushedBodyHash(file, frontmatter, publishBody, block)
         );
         if (frontmatter.channel && file.parent?.path) {
           this.recordChannelFolder(frontmatter.channel, file.parent.path);
@@ -1976,10 +1993,11 @@ class ArenaManagerPlugin extends Plugin {
       if (this.noteHasPublishOnlyContent(localBody)) {
         return { written: false, reason: "local_publish_only" };
       }
-      if (hasUnsentLocalChanges(frontmatter, localBody, block)) {
+      const assetLine = this.getLocalAssetLine(existing, localBody, block);
+      if (hasUnsentLocalChanges(frontmatter, localBody, block, assetLine)) {
         return { written: false, reason: "local_changes", file: existing };
       }
-      const body = await this.buildImportedBlockContent(block, targetFolder, existing.path, transferState);
+      const body = await this.buildImportedBlockContent(block, targetFolder, existing.path, transferState, assetLine);
       if (!await this.overwriteNoteBody(existing, raw, body)) {
         return { written: false, reason: "local_changes", file: existing };
       }

@@ -158,6 +158,7 @@ class FakeVault {
   async create(notePath, content) { return this.add(notePath, content); }
   async modifyBinary() {}
   async createBinary(filePath) { return this.add(filePath, "(binary)"); }
+  remove(filePath) { this.items.delete(filePath); this.contents.delete(filePath); }
   async createFolder(folderPath) { return this.folder(folderPath); }
 }
 
@@ -170,6 +171,7 @@ class FakeArena {
   async handle({ url, method, body }) {
     const { pathname, hostname } = new URL(url);
     if (hostname !== "api.are.na") {
+      this.requests.push(`GET ${url}`);
       return { status: 200, headers: { "content-type": "image/jpeg" }, arrayBuffer: new ArrayBuffer(1) };
     }
     const route = pathname.replace("/v3", "");
@@ -246,6 +248,10 @@ async function createPlugin({ notes = {}, blocks = [], settings = {}, onModal = 
         if (this.uncached.has(file.path)) return null;
         const { frontmatter } = parseNote(vault.contents.get(file.path));
         return frontmatter ? { frontmatter } : {};
+      },
+      // Obsidian resolves a link by the end of the path.
+      getFirstLinkpathDest(linkPath) {
+        return vault.getAllLoadedFiles().find((item) => `/${item.path}`.endsWith(`/${linkPath}`)) || null;
       },
     },
     fileManager: {

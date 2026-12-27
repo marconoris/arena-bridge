@@ -1223,26 +1223,18 @@ var require_note_utils = __commonJS({
       }
       return `h${(hash >>> 0).toString(16).padStart(8, "0")}`;
     }
-    function noteBodyMatchesBlock(body, block) {
-      const text = String(body || "").trim();
-      if (hashBody(text) === hashBody(blockToContent(block))) return true;
-      const asset = text.split(/\r?\n/, 1)[0].trim().match(/^!?\[\[(.+)\]\]$/);
-      if (!asset || !asset[1].includes(`-${block.id}.`)) return false;
-      return hashBody(text) === hashBody(blockToContent(block, {
-        imageSrc: asset[1],
-        attachmentUrl: asset[1],
-        useObsidianLinks: true
-      }));
+    function noteBodyMatchesBlock(body, block, assetLine = "") {
+      return hashBody(body) === hashBody(blockToContent(block, { assetLine }));
     }
-    function hasUnsentLocalChanges(frontmatter, body, block) {
+    function hasUnsentLocalChanges(frontmatter, body, block, assetLine = "") {
       const syncedHash = String(frontmatter?.[SYNCED_HASH_KEY] || "");
       if (syncedHash && syncedHash === hashBody(body)) return false;
-      return !noteBodyMatchesBlock(body, block);
+      return !noteBodyMatchesBlock(body, block, assetLine);
     }
-    function hasUnseenRemoteChanges(frontmatter, block) {
+    function hasUnseenRemoteChanges(frontmatter, block, assetLine = "") {
       if (!remoteChangedSinceSync(frontmatter?.updated_at, block?.updated_at)) return false;
       const sameTitle = String(block.title || "") === String(frontmatter.title || "");
-      const sameBody = frontmatter[SYNCED_HASH_KEY] === hashBody(blockToContent(block));
+      const sameBody = frontmatter[SYNCED_HASH_KEY] === hashBody(blockToContent(block, { assetLine }));
       return !(sameTitle && sameBody);
     }
     function stringifyFrontmatterValue(value) {
@@ -1289,7 +1281,9 @@ var require_note_utils = __commonJS({
         if (description) parts.push("\n" + description);
       } else if (type === "Image") {
         const imageSrc = options.imageSrc || block.image?.src;
-        if (imageSrc) {
+        if (options.assetLine) {
+          parts.push(options.assetLine);
+        } else if (imageSrc) {
           if (options.useObsidianLinks) parts.push(`![[${imageSrc}]]`);
           else parts.push(`![${block.title || ""}](${imageSrc})`);
         }
@@ -1297,7 +1291,9 @@ var require_note_utils = __commonJS({
         if (description) parts.push("\n" + description);
       } else if (type === "Attachment") {
         const attachmentUrl = options.attachmentUrl || block.attachment?.url;
-        if (attachmentUrl) {
+        if (options.assetLine) {
+          parts.push(options.assetLine);
+        } else if (attachmentUrl) {
           if (options.useObsidianLinks) parts.push(`[[${attachmentUrl}]]`);
           else parts.push(`[${block.title || "Attachment"}](${attachmentUrl})`);
         }
@@ -2187,12 +2183,26 @@ var require_plugin = __commonJS({
         }
         return { title, content: body };
       }
+      // First line of an Image/Attachment note when it links to a file in the vault
+      // instead of Are.na: a copy downloaded by this plugin or saved some other way.
+      // Imports keep that line. A link to a missing file does not count.
+      getLocalAssetLine(file, body, block) {
+        const type = block?.class || block?.type || "";
+        if (type !== "Image" && type !== "Attachment") return "";
+        const line = String(body || "").trim().split(/\r?\n/, 1)[0].trim();
+        const link = line.match(/^!?\[\[([^\]|#]+)[^\]]*\]\]$/);
+        if (!link) return "";
+        return this.app.metadataCache.getFirstLinkpathDest(link[1].trim(), file.path) ? line : "";
+      }
       // Hash to record after a push. Whatever was left out of the push must keep
       // counting as a local change. Code blocks and callouts are already missing
       // from publishBody. In a media note only the annotation is sent, so an edited
       // link or an extra embed leaves the note without a hash.
-      getPushedBodyHash(frontmatter, publishBody, block) {
-        if (this.isDescriptionBlockClass(frontmatter) && !noteBodyMatchesBlock(publishBody, block)) return "";
+      getPushedBodyHash(file, frontmatter, publishBody, block) {
+        if (this.isDescriptionBlockClass(frontmatter)) {
+          const assetLine = this.getLocalAssetLine(file, publishBody, block);
+          if (!noteBodyMatchesBlock(publishBody, block, assetLine)) return "";
+        }
         return hashBody(publishBody);
       }
       // Replaces a note body unless the file changed after `raw` was read, which
@@ -2405,9 +2415,9 @@ var require_plugin = __commonJS({
         const relativeParts = up.concat(assetParts);
         return relativeParts.length > 0 ? relativeParts.join("/") : ".";
       }
-      async buildImportedBlockContent(block, targetFolder, notePath, transferState = null) {
-        if (!this.settings.downloadAttachments) {
-          return blockToContent(block);
+      async buildImportedBlockContent(block, targetFolder, notePath, transferState = null, assetLine = "") {
+        if (assetLine || !this.settings.downloadAttachments) {
+          return blockToContent(block, { assetLine });
         }
         const type = block.class || block.type || "";
         const assetsFolder = this.getAssetsFolder(targetFolder);
@@ -2493,7 +2503,7 @@ var require_plugin = __commonJS({
             if (canReuseRemoteBlock) {
               try {
                 const remote = await this.arena.getBlock(frontmatter.blockid);
-                if (hasUnseenRemoteChanges(frontmatter, remote)) {
+                if (hasUnseenRemoteChanges(frontmatter, remote, this.getLocalAssetLine(file, body, remote))) {
                   remoteChanged.push(file);
                   continue;
                 }
@@ -2518,7 +2528,7 @@ var require_plugin = __commonJS({
               block,
               channelIdentifier,
               frontmatter,
-              this.getPushedBodyHash(frontmatter, publishBody, block)
+              this.getPushedBodyHash(file, frontmatter, publishBody, block)
             );
             uploaded++;
           }
@@ -2839,7 +2849,8 @@ var require_plugin = __commonJS({
         try {
           const transferState = this.createTransferState();
           const block = await this.arena.getBlock(blockId);
-          if (hasUnsentLocalChanges(frontmatter, body, block)) {
+          const assetLine = this.getLocalAssetLine(file, body, block);
+          if (hasUnsentLocalChanges(frontmatter, body, block, assetLine)) {
             const proceed = await new Promise((resolve) => {
               new ConfirmModal(
                 this.app,
@@ -2857,7 +2868,8 @@ var require_plugin = __commonJS({
             block,
             file.parent?.path || this.settings.folder,
             file.path,
-            transferState
+            transferState,
+            assetLine
           );
           if (!await this.overwriteNoteBody(file, content, newBody)) {
             new Notice(this.t("notices.noteChangedDuringPull"), 8e3);
@@ -2890,7 +2902,7 @@ var require_plugin = __commonJS({
         if (blockId) {
           try {
             const remote = await this.getArenaJson(`/blocks/${blockId}`);
-            if (hasUnseenRemoteChanges(frontmatter, remote)) {
+            if (hasUnseenRemoteChanges(frontmatter, remote, this.getLocalAssetLine(file, body, remote))) {
               const proceed = await new Promise((resolve) => {
                 new ConfirmModal(
                   this.app,
@@ -2920,7 +2932,7 @@ var require_plugin = __commonJS({
               block,
               frontmatter.channel || "",
               frontmatter,
-              this.getPushedBodyHash(frontmatter, publishBody, block)
+              this.getPushedBodyHash(file, frontmatter, publishBody, block)
             );
             if (frontmatter.channel && file.parent?.path) {
               this.recordChannelFolder(frontmatter.channel, file.parent.path);
@@ -3152,10 +3164,11 @@ var require_plugin = __commonJS({
           if (this.noteHasPublishOnlyContent(localBody)) {
             return { written: false, reason: "local_publish_only" };
           }
-          if (hasUnsentLocalChanges(frontmatter, localBody, block)) {
+          const assetLine = this.getLocalAssetLine(existing, localBody, block);
+          if (hasUnsentLocalChanges(frontmatter, localBody, block, assetLine)) {
             return { written: false, reason: "local_changes", file: existing };
           }
-          const body2 = await this.buildImportedBlockContent(block, targetFolder, existing.path, transferState);
+          const body2 = await this.buildImportedBlockContent(block, targetFolder, existing.path, transferState, assetLine);
           if (!await this.overwriteNoteBody(existing, raw, body2)) {
             return { written: false, reason: "local_changes", file: existing };
           }

@@ -157,7 +157,11 @@ Things to know:
 
 - Notes synced by earlier versions have no hash. They are only overwritten if their body already matches the block; otherwise they are treated as edited until you push or pull them once.
 - Only the body is compared. Changing the title or other frontmatter does not protect a note, and an import still replaces the title.
-- Anything that rewrites the body counts as a change, including formatters and plugins that replace remote images with local copies.
+- Anything else that rewrites the body counts as a change, including formatters.
+
+#### Local Copies of Images
+
+If the first line of an Image or Attachment note is a wikilink to a file in the vault, such as `![[files/photo.jpg]]`, it is treated as a local copy of the Are.na file. It does not count as a change, and imports and pulls keep it and only update the text below. Files that are already in the vault are not downloaded again. If the file is missing, the link counts as any other edit.
 
 ### Remote Changes
 
