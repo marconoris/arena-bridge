@@ -810,7 +810,7 @@ var require_i18n = __commonJS({
           chooseFolderDesc: "Confirm or change where this channel's notes will be saved."
         },
         notices: {
-          pluginLoaded: "Are.na Bridge v1.0.1-beta.3 loaded.",
+          pluginLoaded: "Are.na Bridge v1.0.1-beta.4 loaded.",
           downloadCancelled: 'Download cancelled for "{{title}}".',
           pluginUnloaded: "Are.na Bridge unloaded.",
           loadingYourChannels: "Loading your channels\u2026",
@@ -1002,7 +1002,7 @@ var require_i18n = __commonJS({
           chooseFolderDesc: "Confirma o cambia d\xF3nde se guardar\xE1n las notas de este canal."
         },
         notices: {
-          pluginLoaded: "Are.na Bridge v1.0.1-beta.3 cargado.",
+          pluginLoaded: "Are.na Bridge v1.0.1-beta.4 cargado.",
           downloadCancelled: "Descarga cancelada para \xAB{{title}}\xBB.",
           pluginUnloaded: "Are.na Bridge descargado.",
           loadingYourChannels: "Cargando tus canales\u2026",
